@@ -25,7 +25,7 @@ png = "0.17"
 lru = "0.12"
 tokio = { version = "1", features = ["sync"] }
 windows-core = "0.62"
-zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd"] }
 grep-searcher = "0.1.17"
 grep-regex = "0.1.14"
 grep-matcher = "0.1.9"

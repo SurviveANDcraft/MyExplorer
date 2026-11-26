@@ -209,27 +209,108 @@ fn zip_err(e: zip::result::ZipError) -> AppError {
 
 // ── extract ─────────────────────────────────────────────────────────────────
 
+/// Makes one path component legal on Windows, the way 7-Zip does: illegal characters
+/// (`<>:"|?*`, control chars) become `_`, trailing dots/spaces are dropped, and reserved
+/// device names (CON, NUL, COM1, …) get a `_` prefix. Never returns an empty string.
+fn win_safe_component(c: &str) -> String {
+    let mut s: String = c.chars().map(|ch| if ch < ' ' || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { ch }).collect();
+    while s.ends_with('.') || s.ends_with(' ') {
+        s.pop();
+    }
+    if s.is_empty() {
+        return "_".into();
+    }
+    let base = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (base.chars().count() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && matches!(base.chars().nth(3), Some('0'..='9' | '¹' | '²' | '³')));
+    if reserved {
+        s.insert(0, '_');
+    }
+    s
+}
+
+/// Turns a raw archive entry name into a safe relative Windows path: both `/` and `\` split,
+/// `.`/empty parts dropped, `..` resolved but never above the root (zip-slip safe), drive
+/// prefixes neutralised, every component made legal. `None` if nothing is left.
+fn safe_rel_path(raw: &str) -> Option<String> {
+    let raw = raw.split('\0').next().unwrap_or("");
+    let mut parts: Vec<String> = Vec::new();
+    for c in raw.split(['/', '\\']) {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            c => parts.push(win_safe_component(c)),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\\"))
+}
+
+/// `dir\name (2).ext` style alternative for a taken path.
+fn numbered(path: &str, n: u32) -> String {
+    let (dir, name) = match path.rfind('\\') {
+        Some(i) => (&path[..=i], &path[i + 1..]),
+        None => ("", path),
+    };
+    match name.rfind('.') {
+        Some(i) if i > 0 => format!("{dir}{} ({n}){}", &name[..i], &name[i..]),
+        _ => format!("{dir}{name} ({n})"),
+    }
+}
 
 fn extract_zip(id: u32, archive: &str, into: &str) -> AppResult<()> {
     let f = File::open(long_path(archive)).map_err(|e| AppError::from(e).ctx(archive))?;
     let mut za = ZipArchive::new(BufReader::with_capacity(1 << 20, f)).map_err(zip_err)?;
+    // Pass 1: map every entry to a legal, unique Windows path. Folders win their names;
+    // a file that collides (case-insensitively, or after sanitising) with a folder or an
+    // earlier file gets "name (2).ext" instead of overwriting or failing.
     let mut total = 0u64;
+    let mut plan: Vec<Option<(String, bool)>> = Vec::with_capacity(za.len());
+    let mut dirs: HashSet<String> = HashSet::new();
     for i in 0..za.len() {
-        if let Ok(f) = za.by_index_raw(i) {
-            total += f.size();
+        let Ok(f) = za.by_index_raw(i) else {
+            plan.push(None);
+            continue;
+        };
+        total += f.size();
+        let rel = safe_rel_path(f.name());
+        if let Some(r) = &rel {
+            let lower = r.to_lowercase();
+            let mut end = if f.is_dir() { lower.len() } else { lower.rfind('\\').unwrap_or(0) };
+            while end > 0 {
+                dirs.insert(lower[..end].to_string());
+                end = lower[..end].rfind('\\').unwrap_or(0);
+            }
         }
+        plan.push(rel.map(|r| (r, f.is_dir())));
+    }
+    let mut files: HashSet<String> = HashSet::new();
+    for (r, is_dir) in plan.iter_mut().flatten() {
+        if *is_dir {
+            continue;
+        }
+        let mut cand = r.clone();
+        let mut n = 2;
+        while dirs.contains(&cand.to_lowercase()) || files.contains(&cand.to_lowercase()) {
+            cand = numbered(r, n);
+            n += 1;
+        }
+        files.insert(cand.to_lowercase());
+        *r = cand;
     }
     let mut rep = Reporter::new(id, total);
     let mut buf = vec![0u8; 1 << 18];
     let mut times: Vec<(String, SystemTime)> = Vec::new();
-    for i in 0..za.len() {
+    for (i, rel) in plan.into_iter().enumerate() {
+        let Some((rel, _)) = rel else { continue };
         let mut f = za.by_index(i).map_err(|e| match e {
             zip::result::ZipError::UnsupportedArchive(m) if m.contains("assword") => AppError::unsupported("Password-protected archives aren't supported yet"),
             other => zip_err(other),
         })?;
-        // enclosed_name rejects absolute paths and `..` (zip-slip).
-        let Some(rel) = f.enclosed_name() else { continue };
-        let dest = Path::new(into).join(&rel).to_string_lossy().into_owned();
+        let dest = format!("{}\\{rel}", into.trim_end_matches('\\'));
         if f.is_dir() {
             std::fs::create_dir_all(long_path(&dest)).map_err(|e| AppError::from(e).ctx(&dest))?;
             continue;
@@ -308,7 +389,20 @@ pub fn extract(id: u32, archive: String) -> AppResult<String> {
     let tmp = unique_path(&parent, &format!(".{}.extracting", stem(&name, false)), true);
     std::fs::create_dir_all(long_path(&tmp)).map_err(|e| AppError::from(e).ctx(&tmp))?;
     let is_zip = name.to_ascii_lowercase().ends_with(".zip");
-    let r = if is_zip { extract_zip(id, &archive, &tmp) } else { extract_tar(id, &archive, &tmp) };
+    let r = if is_zip {
+        // Exotic zips (unusual codecs, odd headers, self-extractors) that the in-process
+        // reader rejects get a second chance through tar.exe (libarchive) before we give up.
+        match extract_zip(id, &archive, &tmp) {
+            Err(e) if e.code != "cancelled" && e.code != "unsupported" && e.code != "access_denied" => {
+                let _ = std::fs::remove_dir_all(long_path(&tmp));
+                let _ = std::fs::create_dir_all(long_path(&tmp));
+                extract_tar(id, &archive, &tmp).map_err(|_| e)
+            }
+            r => r,
+        }
+    } else {
+        extract_tar(id, &archive, &tmp)
+    };
     CANCELLED.lock().remove(&id);
     if let Err(e) = r {
         let _ = std::fs::remove_dir_all(long_path(&tmp));
@@ -357,6 +451,64 @@ mod tests {
         // Extracting again doesn't clobber: gets a unique name.
         let again = extract(3, zip).unwrap();
         assert!(again.ends_with("Proj ünï (2)"), "{again}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(win_safe_component("How do you edit your lessons?.csv"), "How do you edit your lessons_.csv");
+        assert_eq!(win_safe_component(r#"a<b>c:d"e|f*g"#), "a_b_c_d_e_f_g");
+        assert_eq!(win_safe_component("trail. . "), "trail");
+        assert_eq!(win_safe_component("..."), "_");
+        assert_eq!(win_safe_component("con"), "_con");
+        assert_eq!(win_safe_component("NUL.txt"), "_NUL.txt");
+        assert_eq!(win_safe_component("COM1.log"), "_COM1.log");
+        assert_eq!(win_safe_component("COM10"), "COM10");
+        assert_eq!(win_safe_component("console.txt"), "console.txt");
+        assert_eq!(safe_rel_path("../../etc/passwd").as_deref(), Some("etc\\passwd"));
+        assert_eq!(safe_rel_path("C:\\Windows\\x.dll").as_deref(), Some("C_\\Windows\\x.dll"));
+        assert_eq!(safe_rel_path("/abs/./a//b/").as_deref(), Some("abs\\a\\b"));
+        assert_eq!(safe_rel_path("../"), None);
+    }
+
+    #[test]
+    fn extracts_windows_hostile_names() {
+        let base = std::env::temp_dir().join(format!("mx-arch-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let zp = base.join("survey.zip");
+        let mut zw = ZipWriter::new(File::create(&zp).unwrap());
+        let o = SimpleFileOptions::default();
+        for (name, body) in [
+            ("survey/How do you edit your lessons?.csv", "q"),
+            ("survey/A.txt", "upper"),
+            ("survey/a.txt", "lower"),
+            ("survey/x*", "star"),
+            ("survey/x?", "question"),
+            ("survey/CON", "dev"),
+            ("survey/dots...", "dots"),
+            ("survey/sub\\win.txt", "backslash"),
+            ("../../escape.txt", "nope"),
+        ] {
+            zw.start_file(name, o).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+        let out = extract(9, zp.to_string_lossy().into_owned()).unwrap();
+        let out = Path::new(&out);
+        // escape.txt is a 2nd top-level item, so everything lands in a "survey" folder.
+        let s = out.join("survey");
+        let rd = |p: &str| std::fs::read_to_string(s.join(p)).unwrap();
+        assert_eq!(rd("How do you edit your lessons_.csv"), "q");
+        assert_eq!(rd("A.txt"), "upper");
+        assert_eq!(rd("a (2).txt"), "lower");
+        assert_eq!(rd("x_"), "star");
+        assert_eq!(rd("x_ (2)"), "question");
+        assert_eq!(rd("_CON"), "dev");
+        assert_eq!(rd("dots"), "dots");
+        assert_eq!(rd("sub\\win.txt"), "backslash");
+        assert_eq!(std::fs::read_to_string(out.join("escape.txt")).unwrap(), "nope");
+        assert!(!base.parent().unwrap().join("escape.txt").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }
