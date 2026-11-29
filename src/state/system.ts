@@ -10,6 +10,9 @@ export const [known, setKnown] = createSignal<KnownFolders | null>(null);
 export const [frecentDirs, setFrecentDirs] = createSignal<Frecent[]>([]);
 export const [recentFiles, setRecentFiles] = createSignal<Frecent[]>([]);
 export const [indexStatus, setIndexStatus] = createSignal<IndexStatus | null>(null);
+/** Files that landed in Downloads lately, newest first (time = when the file was created there). */
+export interface Download { path: string; time: number; size: number }
+export const [recentDownloads, setRecentDownloads] = createSignal<Download[]>([]);
 
 export async function loadSystem() {
   const [d, k] = await Promise.all([attempt(invoke('get_drives')), attempt(invoke('get_known_folders'))]);
@@ -27,7 +30,33 @@ export function refreshFrecent() {
     if (d) setFrecentDirs(d);
     if (f) setRecentFiles(f);
   }, 250);
+  refreshDownloads();
 }
+
+const PARTIAL = new Set(['crdownload', 'part', 'partial', 'download', 'opdownload', 'tmp']);
+const DOWNLOAD_DAYS = 30;
+let dlTimer = 0;
+/** Re-read the Downloads folder (one listing, sorted by creation time by the backend). */
+export function refreshDownloads(delay = 120) {
+  clearTimeout(dlTimer);
+  dlTimer = window.setTimeout(async () => {
+    const dir = known()?.downloads;
+    if (!dir) return;
+    const l = await invoke('list_dir', { path: dir, sort: { key: 'created', desc: true, foldersFirst: false }, showHidden: false }).catch(() => null);
+    if (!l) return;
+    const cutoff = Date.now() - DOWNLOAD_DAYS * 864e5;
+    const out: Download[] = [];
+    for (let i = 0; i < l.names.length && out.length < 12; i++) {
+      const name = l.names[i];
+      if (isDir(l.flags[i]) || PARTIAL.has(extOf(name)) || name.toLowerCase() === 'desktop.ini') continue;
+      const time = Math.max(l.created[i], 0);
+      if (time < cutoff) break;
+      out.push({ path: `${l.path.replace(/\\$/, '')}\\${name}`, time, size: l.sizes[i] });
+    }
+    setRecentDownloads((old) => (JSON.stringify(old) === JSON.stringify(out) ? old : out));
+  }, delay);
+}
+
 
 export interface KnownEntry { key: keyof KnownFolders; label: string; icon: IconName; path: string }
 export function knownEntries(): KnownEntry[] {

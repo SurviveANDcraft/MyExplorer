@@ -1,10 +1,14 @@
-import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { duplicateTab, newTabHere } from '../commands/actions';
+import { createEffect, createSignal, For, on, onCleanup, onMount, Show } from 'solid-js';
+import { dropTabOnView, duplicateTab, newTabHere } from '../commands/actions';
 import { tip } from '../commands/registry';
 import { IS_TAURI } from '../ipc/invoke';
 import { Icon } from '../lib/icons';
+import { motionScale } from '../state/settings';
 import { iconForPath } from '../state/system';
-import { activate, activeId, closeTab, currentDir, moveTab, Tab, tabs, tabTitle } from '../state/tabs';
+import { flip, startTabDrag } from '../state/tabdrag';
+import {
+  activeId, closeSplit, closeTab, currentDir, hasClosedTabs, inSplit, reopenClosedTab, splitPartner, Tab, tabs, tabTitle,
+} from '../state/tabs';
 import { openMenu, toastError } from '../state/ui';
 
 async function win() {
@@ -17,28 +21,20 @@ function TabItem(p: { tab: Tab; index: number }) {
   const onDown = (e: PointerEvent) => {
     if (e.button === 1) { e.preventDefault(); closeTab(p.tab); return; }
     if (e.button !== 0 || (e.target as HTMLElement).closest('.tab-close')) return;
-    activate(p.tab.id);
-    const sx = e.clientX;
-    let dragging = false;
-    const move = (ev: PointerEvent) => {
-      if (!dragging && Math.abs(ev.clientX - sx) < 6) return;
-      dragging = true;
-      el.classList.add('tab-dragging');
-      const items = [...el.parentElement!.querySelectorAll<HTMLElement>('.tab')];
-      const to = items.findIndex((t) => { const r = t.getBoundingClientRect(); return ev.clientX < r.left + r.width / 2; });
-      const target = to < 0 ? items.length - 1 : to > p.index ? to - 1 : to;
-      if (target !== p.index) moveTab(p.index, target);
-    };
-    const up = () => { el.classList.remove('tab-dragging'); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
+    startTabDrag(e, p.tab, el, el.parentElement);
   };
+  const paired = () => inSplit(p.tab.id);
   const onMenu = (e: MouseEvent) => {
     e.preventDefault();
     openMenu({
       x: e.clientX, y: e.clientY, items: [
         { label: 'New tab', icon: 'plus', cmd: 'tab.new' },
         { label: 'Duplicate tab', icon: 'copy', run: () => duplicateTab(p.tab) },
+        { label: 'Reopen closed tab', icon: 'undo', cmd: 'tab.reopen', run: reopenClosedTab, disabled: !hasClosedTabs() },
+        { sep: true },
+        paired()
+          ? { label: 'Close split view', icon: 'split', run: closeSplit }
+          : { label: 'Open in split view', icon: 'split', run: () => dropTabOnView(p.tab, 'right') },
         { sep: true },
         { label: 'Close tab', icon: 'close', run: () => closeTab(p.tab), shortcut: undefined },
         { label: 'Close other tabs', run: () => tabs().filter((t) => t !== p.tab).forEach(closeTab), disabled: tabs().length < 2 },
@@ -47,17 +43,58 @@ function TabItem(p: { tab: Tab; index: number }) {
     });
   };
   const dir = () => currentDir(p.tab);
+  // Split pairs sit side by side in the strip and read as one joined tab.
+  const joinR = () => paired() && tabs()[p.index + 1] === splitPartner(p.tab.id);
+  const joinL = () => paired() && tabs()[p.index - 1] === splitPartner(p.tab.id);
+  const pairActive = () => paired() && (activeId() === p.tab.id || activeId() === splitPartner(p.tab.id)?.id);
   return (
-    <div ref={el} class="tab" classList={{ active: activeId() === p.tab.id }} data-tab-id={p.tab.id} data-drop={dir() ?? undefined}
+    <div ref={el} class="tab" classList={{ active: activeId() === p.tab.id, paired: paired(), 'join-r': joinR(), 'join-l': joinL(), 'pair-on': pairActive() }}
+      data-tab-id={p.tab.id} data-drop={dir() ?? undefined}
       role="tab" aria-selected={activeId() === p.tab.id} title={dir() ?? tabTitle(p.tab)} onPointerDown={onDown} onContextMenu={onMenu}>
-      <Icon name={p.tab.search() ? 'search' : dir() ? iconForPath(dir()!) : p.tab.loc().kind === 'storage' ? 'storage' : 'home'} />
+      <Icon name={p.tab.search() ? 'search' : dir() ? iconForPath(dir()!) : p.tab.loc().kind === 'storage' ? 'storage' : p.tab.loc().kind === 'recent' ? 'activity' : 'home'} />
       <span class="tab-title">{p.tab.search() ? `Search: ${p.tab.search()!.query || '…'}` : tabTitle(p.tab)}</span>
       <button class="tab-close" title={tip('tab.close', 'Close tab')} onClick={() => closeTab(p.tab)}><Icon name="close" size={12} /></button>
     </div>
   );
 }
 
+/** Tabs glide to their new places whenever the order changes (open, close, pair, reopen). */
+function useTabFlip(strip: () => HTMLElement | undefined) {
+  let last = new Map<string, number>();
+  const measure = () => {
+    const m = new Map<string, number>();
+    strip()?.querySelectorAll<HTMLElement>(':scope > .tab').forEach((x) => m.set(x.dataset.tabId!, x.getBoundingClientRect().left));
+    return m;
+  };
+  createEffect(on(() => tabs().map((t) => t.id).join(','), () => {
+    const prev = last;
+    queueMicrotask(() => {
+      const now = measure();
+      last = now;
+      if (flip.skip) { flip.skip = false; return; }
+      const k = motionScale();
+      if (!k) return;
+      strip()?.querySelectorAll<HTMLElement>(':scope > .tab').forEach((x) => {
+        const id = x.dataset.tabId!;
+        const before = prev.get(id);
+        const after = now.get(id)!;
+        if (before === undefined) {
+          if (prev.size) x.animate([{ opacity: 0, transform: 'scale(0.92)' }, { opacity: 1, transform: 'none' }], { duration: 180 * k, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+        } else if (Math.abs(before - after) > 1) {
+          x.animate([{ transform: `translateX(${before - after}px)` }, { transform: 'none' }], { duration: 200 * k, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+        }
+      });
+    });
+  }));
+  // Widths change with the window: keep the baseline fresh without animating.
+  const onResize = () => { last = measure(); };
+  window.addEventListener('resize', onResize);
+  onCleanup(() => window.removeEventListener('resize', onResize));
+}
+
 export function TitleBar() {
+  let strip: HTMLDivElement | undefined;
+  useTabFlip(() => strip);
   const [maximized, setMaximized] = createSignal(false);
   let unlisten = () => {};
   onCleanup(() => unlisten());
@@ -74,7 +111,8 @@ export function TitleBar() {
   };
   return (
     <header class="titlebar" data-tauri-drag-region>
-      <div class="tabs" role="tablist" data-tauri-drag-region>
+      <div ref={strip} class="tabs" role="tablist" data-tauri-drag-region>
+
         <For each={tabs()}>{(t, i) => <TabItem tab={t} index={i()} />}</For>
         <button class="tab-new" title={tip('tab.new')} onClick={newTabHere}><Icon name="plus" /></button>
       </div>

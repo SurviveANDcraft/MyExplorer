@@ -124,7 +124,16 @@
 .toast {
   pointer-events: auto; display: flex; align-items: center; gap: 10px; min-width: 280px; max-width: min(560px, calc(100vw - 32px));
   padding: 8px 8px 8px 12px; border-radius: var(--r-panel); background: var(--float); box-shadow: var(--shadow-float);
+  position: relative; overflow: hidden;
+  transition: opacity calc(200ms * var(--speed)) var(--ease-out), transform calc(200ms * var(--speed)) var(--ease-out);
 }
+.toast.leaving { opacity: 0; transform: translateY(6px) scale(0.98); pointer-events: none; }
+/* Self-dismissing offer: a hairline that drains until the toast fades away. */
+.toast-drain {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); opacity: 0.55;
+  transform-origin: left center; animation: toast-drain linear forwards;
+}
+@keyframes toast-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .toast-icon { width: 24px; height: 24px; border-radius: 12px; display: grid; place-items: center; flex: none; color: var(--text-2); background: var(--hover); }
 .toast-error .toast-icon { color: var(--danger); background: var(--danger-tint); }
 .toast-success .toast-icon { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }

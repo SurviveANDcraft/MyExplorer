@@ -13,7 +13,8 @@ function ToastView(p: { id: number }) {
   let el!: HTMLDivElement;
   onMount(() => popIn(el, 'bottom center'));
   return (
-    <div ref={el} class={`toast toast-${t().kind}`} role={t().kind === 'error' ? 'alert' : 'status'}>
+    <div ref={el} class={`toast toast-${t().kind}`} classList={{ leaving: !!t().leaving }} role={t().kind === 'error' ? 'alert' : 'status'}>
+      <Show when={t().timeout}><span class="toast-drain" style={{ 'animation-duration': `${t().timeout}ms` }} /></Show>
       <span class="toast-icon">
         <Show when={t().kind === 'progress'} fallback={<Icon name={t().kind === 'error' ? 'alert' : t().kind === 'success' ? 'check' : 'info'} />}>
           <span class="spinner" />

@@ -1,7 +1,7 @@
 import { runCommand, tip } from '../commands/registry';
 import { Icon, IconName } from '../lib/icons';
 import { settings } from '../state/settings';
-import { activeTab, currentDir, isPage } from '../state/tabs';
+import { activeTab, currentDir, isPage, splitShowing } from '../state/tabs';
 import { MenuItem, openMenuAt } from '../state/ui';
 import { newMenu, sortMenu, viewMenu } from './menus';
 import { CmdButton } from './NavRow';
@@ -46,6 +46,10 @@ export function CommandBar() {
         <Icon name="more" />
       </button>
       <span class="flex" />
+      <button class="btn btn-text" classList={{ on: splitShowing() }} data-tip={tip('view.split', splitShowing() ? 'Close split view' : 'Split view: two folders side by side')} aria-pressed={splitShowing()}
+        onClick={() => runCommand('view.split')}>
+        <Icon name="split" /><span>Split</span>
+      </button>
       <button class="btn btn-text" classList={{ on: settings.previewPane }} data-tip={tip('view.previewPane')} aria-pressed={settings.previewPane}
         onClick={() => runCommand('view.previewPane')}>
         <Icon name="preview" /><span>Preview</span>

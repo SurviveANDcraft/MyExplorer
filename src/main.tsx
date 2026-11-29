@@ -14,6 +14,7 @@ import { initSettings, settings } from './state/settings';
 import { loadSystem } from './state/system';
 import { expectSelection, newTab } from './state/tabs';
 import { initUpdater } from './state/updater';
+import { initSession } from './state/session';
 
 /** Open a launch request (folder double-clicked in Windows, Win+E, …) as a tab. */
 function openRequest(r: LaunchReq) {
@@ -33,6 +34,7 @@ async function boot() {
   else newTab(start && start !== 'home' ? { kind: 'dir', path: start } : { kind: 'home' });
   listen('app:open', (r) => openRequest(r));
   render(() => <App />, document.getElementById('root')!);
+  initSession(!!launch?.path);
   if (IS_TAURI) {
     requestAnimationFrame(() => requestAnimationFrame(async () => {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');

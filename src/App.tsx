@@ -11,11 +11,7 @@ import { prewarmShellMenu } from './components/shellMenu';
 import { paletteOpen, picker, quickLook, settingsOpen } from './state/ui';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu } from './components/ContextMenu';
-import { FileView } from './components/FileView';
-import { GrepView } from './components/GrepView';
-import { SearchStrip } from './components/SearchStrip';
-import { Home } from './components/Home';
-import { Storage } from './components/Storage';
+import { Panes, TabLiftGhost } from './components/Panes';
 import { NavRow } from './components/NavRow';
 import { DragGhost, Toasts, Tooltip } from './components/Overlays';
 import { Palette } from './components/Palette';
@@ -73,20 +69,8 @@ export default function App() {
         <Show when={!settings.sidebarCollapsed}><Sidebar /></Show>
         <main class="surface">
           <div class="surface-main">
-            <div class="viewwrap">
-              <Show when={activeTab()} keyed>
-                {(t) => (
-                  <Show when={page() !== 'home'} fallback={<Home />}>
-                    <Show when={page() !== 'storage'} fallback={<Storage />}>
-                      <Show when={t.search()?.content} fallback={<FileView tab={t} />}>
-                        <div class="grep-wrap"><SearchStrip tab={t} /><GrepView tab={t} /></div>
-                      </Show>
-                    </Show>
-                  </Show>
-                )}
-              </Show>
-            </div>
-            <Show when={settings.previewPane && !activeTab()?.search()?.content && page() !== 'storage'}><PreviewPane /></Show>
+            <div class="viewwrap"><Panes /></div>
+            <Show when={settings.previewPane && !activeTab()?.search()?.content && page() !== 'storage' && page() !== 'recent'}><PreviewPane /></Show>
           </div>
           <StatusBar />
         </main>
@@ -99,6 +83,7 @@ export default function App() {
       <ContextMenu />
       <Tooltip />
       <DragGhost />
+      <TabLiftGhost />
       <Toasts />
     </div>
   );

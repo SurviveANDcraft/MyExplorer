@@ -117,7 +117,12 @@
 }
 .h-rec:hover { background: var(--hover); }
 .h-rec:active { background: var(--pressed); }
-.h-rec-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-rec-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.h-rec-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-tag {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 9px;
+  font-size: var(--fs-xs); color: var(--accent-text); background: var(--sel);
+}
 .h-rec-dir { color: var(--text-3); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h-rec-time { color: var(--text-2); font-size: var(--fs-sm); }
 .h-empty { color: var(--text-3); padding: 8px 2px; }
@@ -245,3 +250,41 @@
 .gr-pv-body > * { flex: 1 1 auto; min-width: 0; }
 .gr-pv-body .pv-note { margin: auto; }
 .searchbox.content > .ic:first-child { color: var(--accent-text); }
+
+/* ── Recent changes ───────────────────────────────────────────────────────── */
+.recent .home-inner { max-width: 1120px; }
+.rc-head { display: flex; align-items: flex-end; gap: 16px; }
+.rc-sub { color: var(--text-3); font-size: var(--fs-sm); margin-top: -2px; }
+.rc-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 18px; }
+.rc-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 14px;
+  color: var(--text-2); background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--hairline);
+  transition: background-color var(--t-press) var(--ease-in), color var(--t-press) var(--ease-in), box-shadow var(--t-press) var(--ease-in);
+}
+.rc-chip:hover { color: var(--text); background: var(--hover); }
+.rc-chip.on { color: var(--accent-text); background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
+.rc-count { font-size: var(--fs-xs); color: var(--text-3); }
+.rc-chip.on .rc-count { color: inherit; opacity: 0.75; }
+.rc-group { margin-top: 22px; }
+.rc-group h2 { position: sticky; top: 0; z-index: 1; padding: 8px 0 6px; margin: 0 0 2px; background: var(--surface); }
+.rc-list { display: flex; flex-direction: column; }
+.rc-row {
+  display: grid; grid-template-columns: 20px minmax(140px, 1.3fr) minmax(0, 1.7fr) 72px 56px; align-items: center; gap: 12px;
+  height: 34px; padding: 0 10px; border-radius: var(--r-row); text-align: left; color: var(--text);
+  transition: background-color var(--t-press) var(--ease-in);
+}
+.rc-row:hover { background: var(--hover); }
+.rc-row:active { background: var(--pressed); }
+.rc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-dir {
+  justify-self: start; max-width: 100%; color: var(--text-3); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-radius: var(--r-sm); padding: 2px 4px; margin: 0 -4px; transition: color var(--t-press) var(--ease-in), background-color var(--t-press) var(--ease-in);
+}
+.rc-dir:hover { color: var(--accent-text); background: var(--sel); }
+.rc-size, .rc-time { color: var(--text-2); font-size: var(--fs-sm); text-align: right; }
+.rc-more .rc-name { color: var(--text-2); }
+.rc-more-icon { color: var(--text-3); display: grid; place-items: center; }
+.rc-more .rc-time { display: flex; justify-content: flex-end; color: var(--text-3); }
+.rc-empty { display: flex; align-items: center; gap: 10px; color: var(--text-3); padding: 40px 4px; }
+.rc-skel { display: flex; flex-direction: column; gap: 14px; padding: 28px 10px; }
+.rc-showmore { margin: 16px auto 0; display: flex; }

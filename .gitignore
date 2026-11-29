@@ -13,3 +13,4 @@ Thumbs.db
 src-tauri/bin/
 .cargo/config.toml
 CLAUDE.md
+plans/

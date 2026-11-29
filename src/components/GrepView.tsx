@@ -9,7 +9,7 @@ import { grepState } from '../state/grep';
 import { settings, setSettings } from '../state/settings';
 import { displayName } from '../state/system';
 import { currentDir, Tab } from '../state/tabs';
-import { focusSearch, viewApi } from '../state/ui';
+import { focusSearch, registerView } from '../state/ui';
 import { openWithShell } from './shellMenu';
 import { EmptyState } from './EmptyState';
 import { FileIcon } from './FileIcon';
@@ -96,7 +96,7 @@ export function GrepView(p: { tab: Tab }) {
     const ro = new ResizeObserver(() => setViewH(list.clientHeight));
     ro.observe(list);
     onCleanup(() => ro.disconnect());
-    viewApi.focus = () => list.focus();
+    onCleanup(registerView(p.tab.id, { focus: () => list.focus() }));
     list.focus();
   });
 

@@ -11,7 +11,7 @@ import { isCut, typeName } from '../state/system';
 import {
   clearSel, currentDir, isSel, pathAt, selectedPaths, selectOnly, selectRange, setSelection, sortBy, Tab, toggleSel,
 } from '../state/tabs';
-import { viewApi } from '../state/ui';
+import { registerView, viewOf } from '../state/ui';
 import { FileIcon } from './FileIcon';
 import { openContextMenu } from './menus';
 import { SearchStrip } from './SearchStrip';
@@ -46,7 +46,7 @@ function RenameInput(p: { tab: Tab; i: number; name: string; dir: boolean; class
     done = true;
     if (val === null) p.tab.setRenaming(-1);
     else commitRename(p.tab, p.i, val, step);
-    viewApi.focus();
+    viewOf(p.tab.id).focus();
   };
   onMount(() => { el.focus(); el.setSelectionRange(0, stemLength(p.name, p.dir)); });
   onCleanup(() => finish(el.value));
@@ -161,6 +161,8 @@ export function FileView(p: { tab: Tab }) {
   // ── Scroll + size ──────────────────────────────────────────────────────────
   const onScroll = () => {
     endHover();
+    if (renameTimer) cancelSlowRename();
+
     t.scroll = scroller.scrollTop;
     setSt(t.scroll); // cheap: `range` only changes when a row boundary is crossed
   };
@@ -170,14 +172,10 @@ export function FileView(p: { tab: Tab }) {
     onCleanup(() => ro.disconnect());
     scroller.scrollTop = t.scroll;
     setSt(scroller.scrollTop);
-    viewApi.focus = () => scroller.focus({ preventScroll: true });
-    viewApi.reveal = reveal;
-    viewApi.center = center;
-    viewApi.toTop = toTop;
+    onCleanup(registerView(t.id, { focus: () => scroller.focus({ preventScroll: true }), reveal, center, toTop }));
     if (!document.activeElement || document.activeElement === document.body) scroller.focus({ preventScroll: true });
   });
   onCleanup(endHover);
-  onCleanup(() => { viewApi.focus = () => {}; viewApi.reveal = () => {}; viewApi.center = () => {}; viewApi.toTop = () => {}; });
   createEffect(on(t.navSeq, (s) => {
     scroller.scrollTop = t.scroll;
     setSt(scroller.scrollTop);
@@ -197,8 +195,27 @@ export function FileView(p: { tab: Tab }) {
     const i = indexOf(e.target);
     hoverDir(i >= 0 && isDir(m().flags[i]) ? pathAt(m(), i) : null, e.clientX, e.clientY);
   };
+  // ── Slow click on a selected item's name: rename in place (like Explorer) ─
+  let renameTimer = 0;
+  const cancelSlowRename = () => { clearTimeout(renameTimer); renameTimer = 0; };
+  let windowFocusAt = 0;
+  const onWinFocus = () => (windowFocusAt = performance.now());
+  window.addEventListener('focus', onWinFocus);
+  onCleanup(() => { window.removeEventListener('focus', onWinFocus); cancelSlowRename(); });
+  createEffect(on(m, cancelSlowRename, { defer: true }));
+  function slowRename(i: number) {
+    cancelSlowRename();
+    const model = m();
+    // Longer than a double-click, so a double-click still opens instead.
+    renameTimer = window.setTimeout(() => {
+      renameTimer = 0;
+      if (m() === model && t.renaming() < 0 && t.sel.size === 1 && t.sel.has(i)) t.setRenaming(i);
+    }, 520);
+  }
+
   const onPointerDown = (e: PointerEvent) => {
     endHover();
+    cancelSlowRename();
     const target = e.target as HTMLElement;
     if (target.closest('input, .vhead')) return;
     scroller.classList.remove('kbd');
@@ -209,6 +226,8 @@ export function FileView(p: { tab: Tab }) {
       if (e.button === 2) { if (!t.sel.has(i)) selectOnly(t, i); return; }
       if (e.button !== 0) return;
       let deferred = false;
+      const soleSelected = t.sel.size === 1 && t.sel.has(i);
+      const onName = !!target.closest('.nm') && performance.now() - windowFocusAt > 400;
       if (e.shiftKey) selectRange(t, i, e.ctrlKey);
       else if (e.ctrlKey) toggleSel(t, i);
       else if (!t.sel.has(i)) selectOnly(t, i);
@@ -216,7 +235,9 @@ export function FileView(p: { tab: Tab }) {
       const model = m();
       trackDrag(e, () => ({ paths: t.sel.has(i) ? selectedPaths(t) : [], name: model.names[i], flags: model.flags[i] }), (ev) => {
         if (deferred) selectOnly(t, i);
-        if (settings.clickMode === 'single' && !ev.ctrlKey && !ev.shiftKey && t.renaming() < 0) openIndex(t, i);
+        const plain = !ev.ctrlKey && !ev.shiftKey && !ev.altKey && t.renaming() < 0;
+        if (settings.clickMode === 'single' && plain) openIndex(t, i);
+        else if (plain && soleSelected && onName) slowRename(i);
       });
       return;
     }
@@ -284,6 +305,7 @@ export function FileView(p: { tab: Tab }) {
   }
 
   const onDblClick = (e: MouseEvent) => {
+    cancelSlowRename();
     const i = indexOf(e.target);
     if (i >= 0 && settings.clickMode === 'double' && !e.ctrlKey && !e.shiftKey) openIndex(t, i);
   };
@@ -311,6 +333,7 @@ export function FileView(p: { tab: Tab }) {
     }
   }
   const onKeyDown = (e: KeyboardEvent) => {
+    cancelSlowRename();
     if ((e.target as HTMLElement).tagName === 'INPUT' || e.altKey || e.metaKey) return;
     const n = m().count;
     const l = L();

@@ -32,6 +32,19 @@ export interface Settings {
   columns: Record<ColumnId, number>;
   /** Storage page: lowercase paths marked "keep" (never suggested again). */
   storageIgnored: string[];
+  /** Tabs open when the app last ran (offered back on launch). See state/session.ts. */
+  session: SavedSession | null;
+  /** The last few searches, newest first. See state/searches.ts. */
+  recentSearches: SavedSearch[];
+  /** Split view: left pane's share of the width (0–1). */
+  splitRatio: number;
+}
+
+export type SavedLoc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string };
+export interface SavedSession { tabs: SavedLoc[]; active: number; split: [number, number] | null; at: number }
+export interface SavedSearch {
+  query: string; scope: string | null; kind: string; date: string; size: string;
+  content?: boolean; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean; at: number;
 }
 
 export const ACCENTS = ['#2f6fea', '#0f8a8a', '#16a34a', '#7c5cff', '#c2418a', '#e2564b', '#d97a16', '#5f6b7a'];
@@ -57,6 +70,9 @@ export const DEFAULTS: Settings = {
   contentSearch: false,
   columns: { name: 340, modified: 172, type: 168, size: 96, folder: 300 },
   storageIgnored: [],
+  session: null,
+  recentSearches: [],
+  splitRatio: 0.5,
 };
 
 export const [settings, setSettings] = createStore<Settings>(structuredClone(DEFAULTS));

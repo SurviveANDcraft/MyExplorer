@@ -2,7 +2,7 @@ import { isArchive, isPinned, openSelection, togglePin } from '../commands/actio
 import type { SortKey } from '../ipc/types';
 import { baseName, isDir } from '../lib/fs';
 import { settings } from '../state/settings';
-import { pathAt, selectedIndices, sortBy, sortByRelevance, Tab, updateView } from '../state/tabs';
+import { pathAt, selectedIndices, sortBy, sortByRelevance, splitShowing, Tab, updateView } from '../state/tabs';
 import type { MenuItem } from '../state/ui';
 import { MenuSpec, openWithShell, Shell, shellTarget } from './shellMenu';
 
@@ -76,6 +76,7 @@ export function itemMenu(t: Tab, shell: Shell): MenuSpec {
       { sep: true },
       { cmd: 'edit.copyPath', label: single ? 'Copy path' : 'Copy paths' },
       { cmd: 'file.moveTo' }, { cmd: 'file.copyTo' },
+      ...(splitShowing() ? [{ cmd: 'pane.copy' }, { cmd: 'pane.move' }] as MenuItem[] : []),
       ...(idx.some((i) => !isDir(m.flags[i]) && isArchive(baseName(pathAt(m, i)))) ? [{ cmd: 'file.extract' } as MenuItem] : [{ cmd: 'file.compress' } as MenuItem]),
       ...(firstDir ? [{ label: isPinned(firstDir) ? 'Unpin from sidebar' : 'Pin to sidebar', icon: 'pin', run: () => togglePin(firstDir) } as MenuItem] : []),
       { sep: true },

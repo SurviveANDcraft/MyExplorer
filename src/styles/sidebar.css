@@ -48,3 +48,14 @@
 }
 .sb-pins .sb-node.insert-before > .sb-item::after { top: -1px; }
 .sb-pins.insert-end > .sb-node:last-child > .sb-item::after { bottom: -1px; }
+
+/* Recent searches */
+.sb-search-text { display: flex; align-items: baseline; gap: 6px; }
+.sb-search-q { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-search-sub { flex: 1 1 auto; min-width: 0; font-size: var(--fs-xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-x {
+  flex: none; width: 20px; height: 20px; margin-right: -4px; border-radius: var(--r-sm); display: grid; place-items: center; color: var(--text-3);
+  opacity: 0; transition: opacity var(--t-press) var(--ease-in), background-color var(--t-press) var(--ease-in);
+}
+.sb-search:hover .sb-x { opacity: 1; }
+.sb-x:hover { color: var(--text); background: var(--pressed); }

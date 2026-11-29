@@ -5,7 +5,8 @@ import { baseName, extOf, isDir, join, parentOf, samePath } from '../lib/fs';
 import { folderView, FolderView, rememberFolderView, settings } from './settings';
 import { displayName, ensureTypeNames, refreshFrecent } from './system';
 import { cancelGrep, runGrep } from './grep';
-import { searchContent, toastError, viewApi } from './ui';
+import { noteSearch } from './searches';
+import { searchContent, toastError, viewOf, viewTarget } from './ui';
 
 export interface Model {
   dir: string | null;
@@ -16,7 +17,7 @@ export interface Model {
 export const emptyModel = (dir: string | null = null): Model => ({ dir, count: 0, names: [], sizes: [], modified: [], flags: [], paths: null });
 export const pathAt = (m: Model, i: number) => (m.paths ? m.paths[i] : join(m.dir!, m.names[i]));
 
-export type Loc = { kind: 'home' } | { kind: 'storage' } | { kind: 'dir'; path: string };
+export type Loc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string };
 /** Pages that aren't folders (no listing, no sort/view). */
 export const isPage = (l: Loc) => l.kind !== 'dir';
 interface Hist { loc: Loc; sel: string[]; scroll: number }
@@ -75,25 +76,95 @@ const [tabs, setTabs] = createSignal<Tab[]>([]);
 const [activeId, setActiveId] = createSignal(0);
 export { tabs, setTabs, activeId };
 export const activeTab = (): Tab => tabs().find((t) => t.id === activeId()) ?? tabs()[0];
+export const tabById = (id: number | null | undefined) => (id == null ? undefined : tabs().find((t) => t.id === id));
+viewTarget.id = () => activeTab()?.id ?? 0;
 export const currentDir = (t: Tab = activeTab()) => { const l = t.loc(); return l.kind === 'dir' ? l.path : null; };
 
 export function tabTitle(t: Tab) {
   const l = t.loc();
-  return l.kind === 'home' ? 'Home' : l.kind === 'storage' ? 'Storage' : displayName(l.path);
+  return l.kind === 'home' ? 'Home' : l.kind === 'storage' ? 'Storage' : l.kind === 'recent' ? 'Recent changes' : displayName(l.path);
 }
 
-export function newTab(loc: Loc, opts: { activate?: boolean; after?: Tab } = {}) {
+// ── Split view ───────────────────────────────────────────────────────────────
+/** Two tabs shown side by side. Visible while either of them is the active tab. */
+export interface Split { a: number; b: number }
+const [split, setSplitSig] = createSignal<Split | null>(null);
+export { split };
+export const splitPartner = (id: number): Tab | undefined => {
+  const s = split();
+  return s ? tabById(s.a === id ? s.b : s.b === id ? s.a : null) : undefined;
+};
+export const inSplit = (id: number) => { const s = split(); return !!s && (s.a === id || s.b === id); };
+/** Tabs on screen, left to right: the split pair when the active tab is in it, else just the active tab. */
+export function panes(): Tab[] {
+  const act = activeTab();
+  const s = split();
+  if (act && s && (s.a === act.id || s.b === act.id)) {
+    const a = tabById(s.a), b = tabById(s.b);
+    if (a && b) return [a, b];
+  }
+  return act ? [act] : [];
+}
+export const splitShowing = () => panes().length === 2;
+/** Show `left` and `right` side by side, focusing `focus`. Replaces any previous split. */
+export function setSplit(left: Tab, right: Tab, focus: Tab = left) {
+  if (left === right) return;
+  batch(() => {
+    setSplitSig({ a: left.id, b: right.id });
+    // Keep the pair next to each other in the tab strip.
+    setTabs((l) => {
+      const rest = l.filter((t) => t !== right);
+      const i = rest.indexOf(left);
+      return [...rest.slice(0, i + 1), right, ...rest.slice(i + 1)];
+    });
+    activate(focus.id);
+  });
+}
+export function closeSplit() { setSplitSig(null); }
+/** Most recently active tab other than `t` (real usage order). */
+export function previousTab(t: Tab): Tab | undefined {
+  for (let i = mru.length - 1; i >= 0; i--) { const x = tabById(mru[i]); if (x && x !== t) return x; }
+  return tabs().find((x) => x !== t);
+}
+const mru: number[] = [];
+function touchMru(id: number) {
+  const i = mru.indexOf(id);
+  if (i >= 0) mru.splice(i, 1);
+  mru.push(id);
+  if (mru.length > 50) mru.shift();
+}
+
+export function newTab(loc: Loc, opts: { activate?: boolean; after?: Tab; at?: number; record?: boolean } = {}) {
   const t = createTab(loc);
   setTabs((list) => {
+    if (opts.at != null) { const i = Math.max(0, Math.min(opts.at, list.length)); return [...list.slice(0, i), t, ...list.slice(i)]; }
     const i = opts.after ? list.indexOf(opts.after) : -1;
     return i < 0 ? [...list, t] : [...list.slice(0, i + 1), t, ...list.slice(i + 1)];
   });
-  if (opts.activate !== false) setActiveId(t.id);
-  if (loc.kind === 'dir') { watch(t, loc.path); loadDir(t, loc.path, 'nav'); recordVisit(loc.path); }
+  if (opts.activate !== false) activate(t.id);
+  if (loc.kind === 'dir') { watch(t, loc.path); loadDir(t, loc.path, 'nav'); if (opts.record !== false) recordVisit(loc.path); }
   return t;
 }
 export function activate(id: number) {
+  touchMru(id);
   setActiveId(id);
+}
+
+// ── Closing / reopening ──────────────────────────────────────────────────────
+interface Closed { loc: Loc; index: number; back: Hist[]; fwd: Hist[]; scroll: number; sel: string[] }
+const closed: Closed[] = [];
+const [closedV, setClosedV] = createSignal(0);
+export const hasClosedTabs = () => (closedV(), closed.length > 0);
+
+/** Drop a tab without remembering it (replaced by a restore, …). */
+export function discardTab(t: Tab) {
+  const s = split();
+  if (s && (s.a === t.id || s.b === t.id)) setSplitSig(null);
+  watch(t, null);
+  if (t.search()?.content) cancelGrep(t);
+  const i = mru.indexOf(t.id);
+  if (i >= 0) mru.splice(i, 1);
+  setTabs((l) => l.filter((x) => x !== t));
 }
 export async function closeTab(t: Tab) {
   const list = tabs();
@@ -103,9 +174,29 @@ export async function closeTab(t: Tab) {
     return;
   }
   const i = list.indexOf(t);
-  watch(t, null);
-  setTabs(list.filter((x) => x !== t));
-  if (activeId() === t.id) setActiveId(list[i + 1]?.id ?? list[i - 1].id);
+  closed.push({ loc: t.loc(), index: i, back: [...t.back], fwd: [...t.fwd], scroll: t.scroll, sel: snapshot(t).sel });
+  if (closed.length > 25) closed.shift();
+  setClosedV((v) => v + 1);
+  const partner = splitPartner(t.id);
+  const wasActive = activeId() === t.id;
+  batch(() => {
+    discardTab(t);
+    // Closing one side of a split keeps the other side on screen.
+    if (wasActive) activate((partner ?? previousTab(t) ?? list[i + 1] ?? list[i - 1]).id);
+  });
+}
+/** Ctrl+Shift+T: bring back the last closed tab where it was, with its history. */
+export function reopenClosedTab() {
+  const c = closed.pop();
+  if (!c) return false;
+  setClosedV((v) => v + 1);
+  const t = newTab(c.loc, { at: c.index, record: false });
+  t.back.push(...c.back);
+  t.fwd.push(...c.fwd);
+  t.scroll = c.scroll;
+  if (c.sel.length) t.pendingSel = c.sel;
+  t.setHist((n) => n + 1);
+  return true;
 }
 export function moveTab(from: number, to: number) {
   setTabs((l) => { const c = [...l]; const [t] = c.splice(from, 1); c.splice(to, 0, t); return c; });
@@ -213,7 +304,8 @@ function fromListing(l: DirListing): Model {
 const sortJump = new WeakSet<Tab>();
 function jumpAfterSort(t: Tab, focus: number) {
   const target = t.sel.size ? (t.sel.has(focus) ? focus : Math.min(...t.sel)) : -1;
-  queueMicrotask(() => (target >= 0 ? viewApi.center(target) : viewApi.toTop()));
+  const v = viewOf(t.id);
+  queueMicrotask(() => (target >= 0 ? v.center(target) : v.toTop()));
 }
 
 function applyModel(t: Tab, m: Model, mode: 'nav' | 'refresh', dir: 'fwd' | 'back' | 'none') {
@@ -264,7 +356,7 @@ function applyModel(t: Tab, m: Model, mode: 'nav' | 'refresh', dir: 'fwd' | 'bac
     if (mode === 'nav') t.setNavSeq((s) => ({ n: s.n + 1, dir }));
   });
   if (jump) jumpAfterSort(t, focus);
-  else if (focus >= 0 && (mode === 'nav' || startRename || t.sel.size)) queueMicrotask(() => viewApi.reveal(focus));
+  else if (focus >= 0 && (mode === 'nav' || startRename || t.sel.size)) queueMicrotask(() => viewOf(t.id).reveal(focus));
 }
 
 /** Select these names after the next refresh (paste, new folder, …). */
@@ -287,7 +379,7 @@ export function sortBy(t: Tab, key: Sort['key']) {
     const next = cur?.key === key ? (cur.desc ? null : { ...cur, desc: true }) : { key, desc: key === 'modified' || key === 'size', foldersFirst: false };
     t.setSearchSort(next);
     applyHits(t);
-    queueMicrotask(() => viewApi.toTop());
+    queueMicrotask(() => viewOf(t.id).toTop());
     return;
   }
   const s = t.view().sort;
@@ -304,7 +396,9 @@ export function setSearchQuery(t: Tab, patch: Partial<SearchState>) {
   if (!t.search()) { t.back.push(snapshot(t)); t.fwd.length = 0; t.setHist((n) => n + 1); t.scroll = 0; t.setSearchSort(null); }
   t.setSearch(next);
   runSearch(t);
+  noteSearch(t);
 }
+
 export function exitSearch(t: Tab) {
   if (!t.search()) return;
   if (t.search()!.content) cancelGrep(t);

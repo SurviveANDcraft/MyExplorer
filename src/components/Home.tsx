@@ -1,12 +1,88 @@
-import { For, onMount, Show } from 'solid-js';
-import { goStorage, openPath } from '../commands/actions';
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { goRecent, goStorage, openPath, revealPath } from '../commands/actions';
+import { invoke, listen } from '../ipc/invoke';
 import { baseName, fmtDate, fmtSize, parentOf, samePath } from '../lib/fs';
 import { Icon } from '../lib/icons';
 import { animate } from '../lib/motion';
+import { trackDrag } from '../state/drag';
 import { settings } from '../state/settings';
-import { displayName, driveLabel, drives, frecentDirs, iconForPath, knownEntries, recentFiles, refreshFrecent } from '../state/system';
-import { MenuItem, openMenu } from '../state/ui';
+import {
+  displayName, driveLabel, drives, frecentDirs, iconForPath, known, knownEntries, recentDownloads, recentFiles, refreshDownloads, refreshFrecent,
+} from '../state/system';
+import { MenuItem, openMenu, toastError } from '../state/ui';
 import { FileIcon } from './FileIcon';
+
+interface RecentItem { path: string; time: number; opened: boolean; downloaded: boolean }
+type RecentFilter = 'all' | 'opened' | 'downloaded';
+
+/** Files you opened and files that just downloaded, in one timeline. */
+function recentItems(): RecentItem[] {
+  const map = new Map<string, RecentItem>();
+  for (const f of recentFiles()) map.set(f.path.toLowerCase(), { path: f.path, time: f.lastVisit, opened: true, downloaded: false });
+  for (const d of recentDownloads()) {
+    const k = d.path.toLowerCase();
+    const cur = map.get(k);
+    if (cur) { cur.downloaded = true; cur.time = Math.max(cur.time, d.time); }
+    else map.set(k, { path: d.path, time: d.time, opened: false, downloaded: true });
+  }
+  return [...map.values()].sort((a, b) => b.time - a.time);
+}
+
+export function fileMenu(path: string): MenuItem[] {
+  return [
+    { label: 'Open', icon: 'external', run: () => openPath(path, false) },
+    { label: 'Open file location', icon: 'folder', run: () => revealPath(path) },
+    { label: 'Copy as path', icon: 'link', run: () => navigator.clipboard.writeText(`"${path}"`).catch((e) => toastError(e)) },
+    { sep: true },
+    { label: 'Properties', icon: 'info', run: () => invoke('show_properties', { paths: [path] }).catch((e) => toastError(e)) },
+  ];
+}
+
+function RecentFiles() {
+  const [filter, setFilter] = createSignal<RecentFilter>('all');
+  const all = createMemo(recentItems);
+  const hasBoth = () => all().some((x) => x.downloaded) && all().some((x) => x.opened);
+  const list = createMemo(() => {
+    const f = hasBoth() ? filter() : 'all';
+    return all().filter((x) => f === 'all' || (f === 'opened' ? x.opened : x.downloaded)).slice(0, 16);
+  });
+  // Live: a download finishing while Home is open shows up right away.
+  onMount(() => {
+    const dir = known()?.downloads;
+    if (!dir) return;
+    invoke('watch_dir', { path: dir }).catch(() => {});
+    let un = () => {};
+    listen('fs:changed', ({ path }) => { if (samePath(path, dir)) refreshDownloads(400); }).then((u) => (un = u), () => {});
+    onCleanup(() => { un(); invoke('unwatch_dir', { path: dir }).catch(() => {}); });
+  });
+  const seg = (v: RecentFilter, label: string) => <button classList={{ on: filter() === v }} onClick={() => setFilter(v)}>{label}</button>;
+  return (
+    <section>
+      <div class="h-head">
+        <h2>Recent files</h2>
+        <Show when={hasBoth()}><div class="seg seg-sm">{seg('all', 'All')}{seg('opened', 'Opened')}{seg('downloaded', 'Downloaded')}</div></Show>
+        <button class="btn btn-sm btn-text btn-accent" onClick={() => goRecent()}><Icon name="activity" size={14} />All recent changes</button>
+      </div>
+      <Show when={list().length} fallback={<div class="h-empty">Files you open or download will show up here.</div>}>
+        <div class="h-recent" role="list">
+          <For each={list()}>{(f) => (
+            <button class="h-rec" role="listitem" title={f.path} onClick={() => openPath(f.path, false)}
+              onPointerDown={(e) => { if (e.button === 0) trackDrag(e, () => ({ paths: [f.path], name: baseName(f.path), flags: 0 })); }}
+              onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY, items: fileMenu(f.path) }); }}>
+              <FileIcon name={baseName(f.path)} flags={0} path={f.path} size={20} extOnly />
+              <span class="h-rec-name">
+                <span class="h-rec-nm">{baseName(f.path)}</span>
+                <Show when={f.downloaded && !f.opened}><span class="h-tag" title="Downloaded"><Icon name="download" size={12} />Downloaded</span></Show>
+              </span>
+              <span class="h-rec-dir">{parentOf(f.path)}</span>
+              <span class="h-rec-time num">{fmtDate(f.time)}</span>
+            </button>
+          )}</For>
+        </div>
+      </Show>
+    </section>
+  );
+}
 
 function FolderTile(p: { path: string; label?: string; sub?: string }) {
   const menu = (e: MouseEvent) => {
@@ -56,26 +132,8 @@ export function Home() {
             </div>
           </section>
         </Show>
-        <section>
-          <h2>Recent files</h2>
-          <Show when={recentFiles().length} fallback={<div class="h-empty">Files you open will show up here.</div>}>
-            <div class="h-recent" role="list">
-              <For each={recentFiles()}>{(f) => (
-                <button class="h-rec" role="listitem" title={f.path} onClick={() => openPath(f.path, false)}
-                  onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY, items: [
-                    { label: 'Open', icon: 'external', run: () => openPath(f.path, false) },
-                    { label: 'Open file location', icon: 'folder', run: () => openPath(parentOf(f.path)!, true) },
-                    { label: 'Copy as path', icon: 'link', run: () => navigator.clipboard.writeText(`"${f.path}"`) },
-                  ] }); }}>
-                  <FileIcon name={baseName(f.path)} flags={0} path={f.path} size={20} extOnly />
-                  <span class="h-rec-name">{baseName(f.path)}</span>
-                  <span class="h-rec-dir">{parentOf(f.path)}</span>
-                  <span class="h-rec-time num">{fmtDate(f.lastVisit)}</span>
-                </button>
-              )}</For>
-            </div>
-          </Show>
-        </section>
+        <RecentFiles />
+
         <section>
           <div class="h-head"><h2>Drives</h2><button class="btn btn-sm btn-text btn-accent" onClick={() => goStorage()}><Icon name="storage" size={14} />Analyze storage &amp; clean up</button></div>
           <div class="h-grid">

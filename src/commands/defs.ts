@@ -2,7 +2,8 @@ import { IS_TAURI } from '../ipc/invoke';
 import { baseName, isDir } from '../lib/fs';
 import { setSettings, settings } from '../state/settings';
 import {
-  activate, activeTab, clearSel, closeTab, currentDir, goBack, goForward, goUp, invertSel, previewIndex, refresh, selCount, selectAll, selectedPaths, setSearchQuery, tabs, updateView,
+  activate, activeTab, clearSel, closeTab, currentDir, goBack, goForward, goUp, hasClosedTabs, invertSel, previewIndex, refresh, reopenClosedTab, selCount, selectAll,
+  selectedPaths, setSearchQuery, splitPartner, splitShowing, tabs, updateView,
 } from '../state/tabs';
 import { focusSearch, quickLook, setSearchContent, setSearchEverywhere, setPaletteOpen, setPathEditing, setQuickLook, setSettingsOpen, viewApi } from '../state/ui';
 import { openContextMenuForFocus } from '../components/menus';
@@ -24,8 +25,17 @@ function spaceAction() {
   setQuickLook(!quickLook());
 }
 
+/** The other pane can take files: split is showing and its tab has a folder open. */
+const otherPaneDir = () => { const p = splitShowing() ? splitPartner(activeTab().id) : undefined; return !!p && !!currentDir(p) && !p.search(); };
+const focusInPane = () => !!(document.activeElement as HTMLElement | null)?.closest?.('.pane');
+
 export function registerCommands() {
   const C: Command[] = [
+    // Split view first: F5 / Shift+F6 / Tab win over their usual meaning only while a split is showing.
+    { id: 'pane.copy', label: 'Copy to other side', category: 'Split view', keys: ['F5'], icon: 'folderCopy', run: () => A.toOtherPane('copy'), enabled: () => otherPaneDir() && hasSel() },
+    { id: 'pane.move', label: 'Move to other side', category: 'Split view', keys: ['Shift+F6'], icon: 'folderMove', run: () => A.toOtherPane('move'), enabled: () => otherPaneDir() && hasSel() },
+    { id: 'pane.switch', label: 'Switch side', category: 'Split view', keys: ['Tab'], icon: 'split', run: () => { const p = splitPartner(activeTab().id); if (p) { activate(p.id); queueMicrotask(() => viewApi.focus()); } }, enabled: () => splitShowing() && focusInPane() },
+    { id: 'view.split', label: 'Split view', category: 'Split view', keys: ['F6'], icon: 'split', inInput: true, run: A.toggleSplit, enabled: () => splitShowing() || tabs().length > 0 },
     // Navigation
     { id: 'nav.back', label: 'Back', category: 'Navigate', keys: ['Alt+ArrowLeft', 'BrowserBack'], icon: 'back', inInput: true, run: () => goBack(activeTab()), enabled: () => (activeTab().hist(), activeTab().back.length > 0) },
     { id: 'nav.forward', label: 'Forward', category: 'Navigate', keys: ['Alt+ArrowRight', 'BrowserForward'], icon: 'forward', inInput: true, run: () => goForward(activeTab()), enabled: () => (activeTab().hist(), activeTab().fwd.length > 0) },
@@ -33,6 +43,7 @@ export function registerCommands() {
     { id: 'nav.refresh', label: 'Refresh', category: 'Navigate', keys: ['F5', 'Ctrl+R'], icon: 'refresh', inInput: true, run: () => refresh(activeTab()) },
     { id: 'nav.home', label: 'Go to Home', category: 'Navigate', keys: ['Alt+Home'], icon: 'home', run: () => A.goHome() },
     { id: 'nav.storage', label: 'Storage: see what fills your drives and clean up', category: 'Navigate', icon: 'storage', run: () => A.goStorage() },
+    { id: 'nav.recent', label: 'Recent changes: files changed on this PC lately', category: 'Navigate', icon: 'activity', run: () => A.goRecent() },
     { id: 'path.edit', label: 'Edit path', category: 'Navigate', keys: ['Ctrl+L', 'Alt+D', 'F4'], icon: 'link', inInput: true, run: () => setPathEditing(true) },
     // Open
     { id: 'item.open', label: 'Open', category: 'File', keys: ['Enter'], icon: 'external', run: () => A.openSelection(), enabled: () => hasSel() || activeTab().focus() >= 0 },
@@ -82,6 +93,8 @@ export function registerCommands() {
     { id: 'tab.new', label: 'New tab', category: 'Tabs', keys: ['Ctrl+T'], icon: 'plus', inInput: true, run: A.newTabHere },
     { id: 'tab.close', label: 'Close tab', category: 'Tabs', keys: ['Ctrl+W', 'Ctrl+F4'], icon: 'close', inInput: true, run: () => closeTab(activeTab()) },
     { id: 'tab.duplicate', label: 'Duplicate tab', category: 'Tabs', icon: 'copy', run: () => A.duplicateTab() },
+    { id: 'tab.reopen', label: 'Reopen closed tab', category: 'Tabs', keys: ['Ctrl+Shift+T'], icon: 'undo', inInput: true, run: reopenClosedTab, enabled: hasClosedTabs },
+
     { id: 'tab.next', label: 'Next tab', category: 'Tabs', keys: ['Ctrl+Tab', 'Ctrl+PageDown'], inInput: true, run: () => cycleTab(1) },
     { id: 'tab.prev', label: 'Previous tab', category: 'Tabs', keys: ['Ctrl+Shift+Tab', 'Ctrl+PageUp'], inInput: true, run: () => cycleTab(-1) },
     ...Array.from({ length: 9 }, (_, i): Command => ({

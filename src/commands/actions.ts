@@ -4,7 +4,8 @@ import { setSettings, settings } from '../state/settings';
 import { invalidateSizes } from '../state/dirsize';
 import { displayName, refreshDrives, refreshFrecent, setCutSet } from '../state/system';
 import {
-  activeTab, currentDir, expectSelection, navigate, newTab, openDir, pathAt, refresh, selectedIndices, selectedPaths, Tab, tabs,
+  activeTab, closeSplit, currentDir, expectSelection, navigate, newTab, openDir, pathAt, previousTab, refresh, selectedIndices, selectedPaths,
+  panes, setSplit, splitPartner, splitShowing, Tab, tabs,
 } from '../state/tabs';
 import { attempt, setPicker, toast, toastError, updateToast } from '../state/ui';
 
@@ -122,9 +123,18 @@ export async function paste() {
   if (!dir) return;
   const clip = await attempt(invoke('clipboard_read_files'), 'Clipboard is unavailable');
   if (clip === undefined) return;
-  if (!clip || !clip.paths.length) { toast({ kind: 'info', text: 'Nothing to paste', detail: 'The clipboard has no files.' }); return; }
+  if (!clip || !clip.paths.length) { await pasteAsFile(t, dir); return; }
   await transferTo(clip.paths, dir, clip.cut ? 'move' : 'copy', t);
   if (clip.cut) { setCutSet(new Set<string>()); invoke('clipboard_write_files', { paths: [], cut: false }).catch(() => {}); }
+}
+
+/** A copied image or text becomes a file here, named and ready to rename. */
+async function pasteAsFile(t: Tab, dir: string) {
+  const path = await attempt(invoke('clipboard_paste_data', { dir }), "Couldn't paste the clipboard");
+  if (path === undefined) return;
+  if (!path) { toast({ kind: 'info', text: 'Nothing to paste', detail: 'Copy files, an image or some text first.' }); return; }
+  if (samePath(currentDir(t), dir) && !t.search()) expectSelection(t, [baseName(path)], true);
+  refreshDirs(dir);
 }
 
 export async function transferTo(paths: string[], destDir: string, mode: 'copy' | 'move', t: Tab = activeTab()) {
@@ -208,6 +218,40 @@ export function duplicateTab(t: Tab = activeTab()) {
   newTab(t.loc(), { after: t });
 }
 export function goHome(t: Tab = activeTab()) { navigate(t, { kind: 'home' }); }
+export function goRecent(t: Tab = activeTab()) { navigate(t, { kind: 'recent' }); }
+
+// ── Split view ───────────────────────────────────────────────────────────────
+/** F6: split the active tab with the tab you used before it (or a copy of this one); again to unsplit. */
+export function toggleSplit() {
+  const t = activeTab();
+  if (splitShowing()) { closeSplit(); return; }
+  const other = previousTab(t) ?? newTab(t.loc(), { after: t, activate: false, record: false });
+  setSplit(t, other, t);
+}
+/** A tab dragged onto one side of the view opens there, next to what's showing. */
+export function dropTabOnView(t: Tab, side: 'left' | 'right') {
+  const shown = panes();
+  if (shown.length === 2) {
+    const [l, r] = shown;
+    if (side === 'left') { if (t === l) return; setSplit(t, t === r ? l : r, t); }
+    else { if (t === r) return; setSplit(t === l ? r : l, t, t); }
+    return;
+  }
+  const cur = shown[0] ?? activeTab();
+  const other = t !== cur ? cur : previousTab(t) ?? newTab(t.loc(), { after: t, activate: false, record: false });
+  if (side === 'left') setSplit(t, other, t);
+  else setSplit(other, t, t);
+}
+/** F5 / Shift+F6 in split view: copy or move the selection to the other side's folder. */
+export function toOtherPane(mode: 'copy' | 'move') {
+  const t = activeTab();
+  const dest = splitPartner(t.id);
+  const dir = dest && currentDir(dest);
+  if (!dir || dest.search()) { toast({ kind: 'info', text: 'The other side has no folder open' }); return; }
+  const paths = selectedPaths(t);
+  if (paths.length) transferTo(paths, dir, mode, dest);
+}
+
 export function goStorage(t: Tab = activeTab()) { navigate(t, { kind: 'storage' }); }
 export const newTabHere = () => {
   const startup = settings.startup;

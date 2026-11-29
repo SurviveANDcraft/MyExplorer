@@ -24,7 +24,6 @@
 .tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
 .tab-close:hover { background: var(--hover); color: var(--text); }
 .tab-close:active { background: var(--pressed); }
-.tab.tab-dragging { z-index: 1; box-shadow: var(--shadow-float); }
 .tab.drop-over { background: var(--sel); box-shadow: inset 0 0 0 1px var(--sel-line); }
 .tab-new {
   width: 32px; height: 32px; border-radius: var(--r-panel); display: grid; place-items: center; flex: none; color: var(--text-2);
@@ -115,3 +114,86 @@
 .statusbar .seg { padding: 1px; background: transparent; box-shadow: none; }
 .statusbar .seg button { color: var(--text-3); }
 .statusbar .seg button.on { color: var(--text); background: var(--pressed); box-shadow: none; }
+
+/* ── Tab drag: reorder glide, lift, split pairs ───────────────────────────── */
+.tabs.reordering .tab:not(.tab-dragging) { transition: transform calc(180ms * var(--speed)) var(--ease-in), background-color var(--t-press) var(--ease-in), color var(--t-press) var(--ease-in); }
+.tabs.reordering .tab::before { opacity: 0; }
+.tabs.settling .tab { transition: none !important; }
+.tab.tab-dragging { z-index: 2; background: var(--float) !important; box-shadow: var(--shadow-float); cursor: grabbing; }
+.tab.tab-lifted { opacity: 0.35; transition: opacity var(--t-menu) var(--ease-in); }
+html.tab-lifting, html.tab-lifting * { cursor: grabbing !important; }
+
+/* A split pair reads as one joined tab: shared tint, inner corners squared, a soft divider. */
+.tab.paired { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.tab.paired.pair-on:not(.active) { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
+.tab.paired:hover:not(.active) { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.tab.join-r { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.tab.join-l { margin-left: -2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.tabs > .tab.join-l::before {
+  content: "" !important; position: absolute; left: 0 !important; top: 9px; bottom: 9px; width: 1px !important;
+  background: var(--sel-line) !important; opacity: 1 !important;
+}
+.tab.paired.active, .tab.paired.active:hover { background: var(--control-hover); }
+:root[data-theme="dark"] .tab.paired.active { background: rgba(255, 255, 255, 0.075); }
+
+.tab-ghost {
+  position: fixed; left: 0; top: 0; z-index: 1500; pointer-events: none; display: flex; align-items: center; gap: 8px;
+  height: 32px; padding: 0 14px 0 12px; max-width: 260px; border-radius: var(--r-panel); background: var(--float); color: var(--text);
+  box-shadow: var(--shadow-float), 0 0 0 1px var(--sel-line); white-space: nowrap; will-change: transform;
+  animation: ghost-in calc(160ms * var(--speed)) var(--ease-in);
+}
+.tab-ghost span { overflow: hidden; text-overflow: ellipsis; }
+.tab-ghost .ic { color: var(--accent-text); flex: none; }
+@keyframes ghost-in { from { opacity: 0; scale: 0.9; } }
+
+/* ── Split view ───────────────────────────────────────────────────────────── */
+.panes { position: relative; flex: 1 1 auto; min-width: 0; display: flex; }
+.pane { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.panes.split .pane { min-width: 240px; }
+.pane-body { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
+
+.pane-head {
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 12px;
+  font-size: var(--fs-sm); color: var(--text-3); box-shadow: inset 0 -1px 0 var(--hairline); cursor: grab; user-select: none;
+  transition: color var(--t-menu) var(--ease-in);
+}
+.pane-head:active { cursor: grabbing; }
+.pane-head .ic { flex: none; }
+.pane-head .btn { opacity: 0; transition: opacity var(--t-press) var(--ease-in); }
+.pane-head:hover .btn, .pane-head.focused .btn { opacity: 1; }
+.pane-head.focused { color: var(--text-2); }
+.pane-head.focused > .ic { color: var(--accent-text); }
+.pane-title { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.pane-head.focused .pane-title { color: var(--text); }
+.pane-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); direction: rtl; text-align: left; }
+/* The focused side's underline grows in, so focus visibly moves across. */
+.pane-head::after {
+  content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 1px; background: var(--accent);
+  transform: scaleX(0); opacity: 0; transition: transform var(--t-pane) var(--ease-in), opacity var(--t-pane) var(--ease-in);
+}
+.pane-head.focused::after { transform: scaleX(1); opacity: 1; }
+
+.pane-splitter { position: relative; flex: none; width: 1px; background: var(--hairline-strong); cursor: col-resize; z-index: 4; transition: background-color var(--t-press) var(--ease-in); }
+.pane-splitter::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
+.pane-splitter:hover, html.col-resizing .pane-splitter:active { background: var(--accent); }
+
+.dropzones {
+  position: absolute; inset: 0; z-index: 30; pointer-events: none;
+  background: color-mix(in srgb, var(--surface) 35%, transparent);
+  animation: dz-fade calc(160ms * var(--speed)) var(--ease-in);
+}
+@keyframes dz-fade { from { opacity: 0; } }
+.dz-panel {
+  position: absolute; top: 10px; bottom: 10px; left: 10px; width: calc(50% - 15px); display: flex; justify-content: center; align-items: flex-start; padding-top: 28px;
+  border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, var(--surface) 70%);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent), 0 8px 28px -10px color-mix(in srgb, var(--accent) 40%, transparent);
+  opacity: 0; transform: translateX(0) scale(0.97);
+  transition: transform calc(240ms * var(--speed)) cubic-bezier(0.2, 0.9, 0.1, 1), opacity calc(160ms * var(--speed)) var(--ease-in);
+}
+.dz-panel.on { opacity: 1; transform: translateX(0) scale(1); }
+.dz-panel.right { transform: translateX(calc(100% + 10px)) scale(0.97); }
+.dz-panel.on.right { transform: translateX(calc(100% + 10px)) scale(1); }
+.dz-pill {
+  display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 16px;
+  background: var(--float); color: var(--accent-text); font-weight: 600; box-shadow: var(--shadow-float);
+}

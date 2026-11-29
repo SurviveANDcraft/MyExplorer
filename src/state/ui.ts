@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js';
 import { toAppError } from '../ipc/invoke';
 import type { IconName } from '../lib/icons';
 
-export interface Toast { id: number; kind: 'info' | 'error' | 'success' | 'progress'; text: string; detail?: string; action?: { label: string; run: () => void }; /** 0–1, or null = indeterminate (kind 'progress'). */ progress?: number | null }
+export interface Toast { id: number; kind: 'info' | 'error' | 'success' | 'progress'; text: string; detail?: string; action?: { label: string; run: () => void }; /** 0–1, or null = indeterminate (kind 'progress'). */ progress?: number | null; /** ms: shows a draining bar (the toast goes away on its own). */ timeout?: number; /** Playing its exit animation. */ leaving?: boolean }
 const [toasts, setToasts] = createSignal<Toast[]>([]);
 export { toasts };
 let toastId = 0;
@@ -18,7 +18,11 @@ export function updateToast(id: number, patch: Partial<Omit<Toast, 'id'>>, ms = 
   setToasts((l) => l.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   if (ms) setTimeout(() => dismissToast(id), ms);
 }
-export const dismissToast = (id: number) => setToasts((l) => l.filter((t) => t.id !== id));
+export function dismissToast(id: number) {
+  if (!toasts().some((t) => t.id === id && !t.leaving)) return;
+  setToasts((l) => l.map((t) => (t.id === id ? { ...t, leaving: true } : t)));
+  setTimeout(() => setToasts((l) => l.filter((t) => t.id !== id)), 220);
+}
 export function toastError(e: unknown, what?: string) {
   const err = toAppError(e);
   if (err.code === 'cancelled') return;
@@ -92,7 +96,26 @@ export const [searchEverywhere, setSearchEverywhere] = createSignal(false);
 /** Mode preference for the search box before a query exists: names (false) or file contents (true). */
 export const [searchContent, setSearchContent] = createSignal(false);
 
-/** Registered by the mounted FileView so commands can move focus / reveal rows. */
-export const viewApi: { focus: () => void; reveal: (i: number) => void; center: (i: number) => void; toTop: () => void } = {
-  focus: () => {}, reveal: () => {}, center: () => {}, toTop: () => {},
+/** What a mounted view (FileView, GrepView) exposes so commands can move focus / reveal rows. */
+export interface ViewApi { focus: () => void; reveal: (i: number) => void; center: (i: number) => void; toTop: () => void }
+const noop = () => {};
+const views = new Map<number, Partial<ViewApi>>();
+/** The active tab's id, set by state/tabs (avoids an import cycle). */
+export const viewTarget = { id: () => 0 };
+/** Register the view mounted for tab `id`. Returns the unregister function. */
+export function registerView(id: number, api: Partial<ViewApi>) {
+  views.set(id, api);
+  return () => { if (views.get(id) === api) views.delete(id); };
+}
+/** The view of a specific tab (split view mounts two at once). */
+export const viewOf = (id: number): ViewApi => {
+  const v = () => views.get(id);
+  return { focus: () => (v()?.focus ?? noop)(), reveal: (i) => (v()?.reveal ?? noop)(i), center: (i) => (v()?.center ?? noop)(i), toTop: () => (v()?.toTop ?? noop)() };
+};
+/** The active tab's view. */
+export const viewApi: ViewApi = {
+  focus: () => viewOf(viewTarget.id()).focus(),
+  reveal: (i) => viewOf(viewTarget.id()).reveal(i),
+  center: (i) => viewOf(viewTarget.id()).center(i),
+  toTop: () => viewOf(viewTarget.id()).toTop(),
 };
