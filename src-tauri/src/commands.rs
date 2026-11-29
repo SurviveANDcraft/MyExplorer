@@ -152,6 +152,20 @@ pub async fn search(req_id: f64, query: String, options: SearchOptions) -> AppRe
 }
 
 #[tauri::command]
+pub async fn recent_changes(since: i64, limit: usize) -> AppResult<Option<Vec<SearchHit>>> {
+    blocking(move || Ok(index::recent_changes(since, limit))).await
+}
+
+#[tauri::command]
+pub async fn clipboard_paste_data(dir: String) -> AppResult<Option<String>> {
+    let data = SHELL.run(shellops::clipboard_read_data).await??;
+    match data {
+        Some(d) => shellops::save_pasted(&dir, d).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
 pub async fn index_status() -> AppResult<IndexStatus> {
     Ok(index::status())
 }

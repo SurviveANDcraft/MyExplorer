@@ -190,10 +190,14 @@ export interface Commands {
   open_terminal(a: { dir: string }): void;         // Windows Terminal, fallback PowerShell
   clipboard_write_files(a: { paths: string[]; cut: boolean }): void; // Explorer-compatible (CF_HDROP)
   clipboard_read_files(): ClipboardFiles | null;
+  /** Saves a clipboard image (PNG) or text (.txt / .json) as a new file in dir. Returns its path; null = nothing pasteable. Undoable. */
+  clipboard_paste_data(a: { dir: string }): string | null;
 
   // search
   search(a: { reqId: number; query: string; options: SearchOptions }): SearchResult;
   index_status(): IndexStatus;
+  /** Files modified since `since` (ms), newest first, system/app churn filtered out. null = index not ready. */
+  recent_changes(a: { since: number; limit: number }): SearchHit[] | null;
 
   // smart
   record_visit(a: { path: string; isDir: boolean }): void;

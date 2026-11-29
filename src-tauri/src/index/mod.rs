@@ -2,6 +2,7 @@
 
 pub mod query;
 pub mod rank;
+pub mod recent;
 pub mod search;
 pub mod store;
 
@@ -498,6 +499,23 @@ fn hits_from(ix: &Index, top: &[(f32, u32)], offset: usize, limit: usize) -> Vec
             }
         })
         .collect()
+}
+
+/// Files changed since `since` (ms), newest first, machine churn filtered out.
+/// None while the first index build hasn't produced anything yet.
+pub fn recent_changes(since: i64, limit: usize) -> Option<Vec<SearchHit>> {
+    let limit = limit.clamp(1, 5000);
+    let now = now_ms();
+    let to_hits = |ix: &Index| {
+        let ids = recent::run(ix, since, now, limit);
+        let top: Vec<(f32, u32)> = ids.into_iter().map(|id| (0.0, id)).collect();
+        hits_from(ix, &top, 0, limit)
+    };
+    if ENGINE.has_data.load(Ordering::Acquire) {
+        return Some(to_hits(&ENGINE.idx.read()));
+    }
+    let building = BUILDING.lock().clone();
+    building.map(|b| to_hits(&b.lock()))
 }
 
 pub fn search(req_id: f64, query: &str, opts: &SearchOptions) -> SearchResult {

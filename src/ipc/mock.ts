@@ -293,6 +293,8 @@ export async function handle(cmd: string, a: any): Promise<unknown> {
     }
     case 'clipboard_write_files': clipboard = { paths: a.paths, cut: a.cut }; return null;
     case 'clipboard_read_files': return clipboard;
+    case 'clipboard_paste_data': return null;
+    case 'recent_changes': return search(0, `modified:week`, { scope: USER, limit: a.limit, offset: 0, includeHidden: false }).hits.sort((x, y) => y.modified - x.modified);
     case 'search': return search(a.reqId, a.query, a.options);
     case 'index_status': return { state: 'ready', entries: 50612, source: 'cache', roots: ['C:\\', 'D:\\'] };
     case 'record_visit': { const v = frec.get(a.path) ?? { isDir: a.isDir, count: 0, last: 0 }; v.count++; v.last = Date.now(); frec.set(a.path, v); return null; }

@@ -828,3 +828,217 @@ pub fn clipboard_read_files() -> AppResult<Option<ClipboardFiles>> {
         Ok(r)
     }
 }
+
+// ── paste clipboard contents as a new file ──────────────────────────────────
+
+const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
+const CF_DIBV5: u32 = 17;
+
+/// Non-file clipboard contents that can become a file.
+pub enum Pasted {
+    /// Encoded PNG bytes.
+    Png(Vec<u8>),
+    Text(String),
+}
+
+/// Copies a clipboard global's bytes out (the clipboard keeps ownership).
+///
+/// # Safety
+/// Clipboard must be open.
+unsafe fn clip_bytes(fmt: u32) -> Option<Vec<u8>> {
+    let h = GetClipboardData(fmt).ok()?;
+    let g = HGLOBAL(h.0);
+    let n = windows::Win32::System::Memory::GlobalSize(g);
+    let p = GlobalLock(g) as *const u8;
+    if p.is_null() || n == 0 {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(p, n).to_vec();
+    let _ = GlobalUnlock(g);
+    Some(v)
+}
+
+/// Must run on an STA thread. Image (PNG preferred, else DIB) wins over text. None = nothing usable.
+pub fn clipboard_read_data() -> AppResult<Option<Pasted>> {
+    let png_fmt = {
+        let w = wide("PNG");
+        // SAFETY: null-terminated string.
+        unsafe { RegisterClipboardFormatW(PCWSTR(w.as_ptr())) }
+    };
+    // SAFETY: clipboard access bracketed by Open/CloseClipboard; data copied out before closing.
+    unsafe {
+        let has = |f: u32| IsClipboardFormatAvailable(f).is_ok();
+        if !(has(png_fmt) || has(CF_DIBV5) || has(CF_DIB) || has(CF_UNICODETEXT)) {
+            return Ok(None);
+        }
+        open_clipboard(None)?;
+        let r = (|| -> AppResult<Option<Pasted>> {
+            if has(png_fmt) {
+                if let Some(b) = clip_bytes(png_fmt).filter(|b| b.starts_with(b"\x89PNG")) {
+                    return Ok(Some(Pasted::Png(b)));
+                }
+            }
+            for f in [CF_DIBV5, CF_DIB] {
+                if has(f) {
+                    if let Some(b) = clip_bytes(f) {
+                        return dib_to_png(&b).map(|p| Some(Pasted::Png(p)));
+                    }
+                }
+            }
+            if has(CF_UNICODETEXT) {
+                if let Some(b) = clip_bytes(CF_UNICODETEXT) {
+                    let u: Vec<u16> =
+                        b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+                    let s = String::from_utf16_lossy(&u);
+                    if !s.trim().is_empty() {
+                        return Ok(Some(Pasted::Text(s)));
+                    }
+                }
+            }
+            Ok(None)
+        })();
+        let _ = CloseClipboard();
+        r
+    }
+}
+
+fn rd_u32(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+/// Packed DIB (BITMAPINFOHEADER/V4/V5 + pixels), 24 or 32 bpp, to PNG.
+pub(crate) fn dib_to_png(b: &[u8]) -> AppResult<Vec<u8>> {
+    let bad = || AppError::unsupported("This image format can't be pasted");
+    let hsize = rd_u32(b, 0).ok_or_else(bad)? as usize;
+    let w = rd_u32(b, 4).ok_or_else(bad)? as i32;
+    let h = rd_u32(b, 8).ok_or_else(bad)? as i32;
+    let bpp = b.get(14..16).map(|s| u16::from_le_bytes([s[0], s[1]])).ok_or_else(bad)?;
+    let comp = rd_u32(b, 16).ok_or_else(bad)?;
+    let clr_used = rd_u32(b, 32).unwrap_or(0) as usize;
+    if hsize < 40 || w <= 0 || h == 0 || w > 30_000 || h.unsigned_abs() > 30_000 || !(bpp == 24 || bpp == 32) {
+        return Err(bad());
+    }
+    // BI_RGB = 0, BI_BITFIELDS = 3 (32 bpp; masks follow a 40-byte header, or sit inside V4/V5).
+    if comp != 0 && comp != 3 {
+        return Err(bad());
+    }
+    let masks = if comp == 3 && hsize == 40 { 12 } else { 0 };
+    let off = hsize + masks + clr_used * 4;
+    let (w, top_down, hh) = (w as usize, h < 0, h.unsigned_abs() as usize);
+    let stride = (w * bpp as usize).div_ceil(32) * 4;
+    let px = b.get(off..off + stride * hh).ok_or_else(bad)?;
+    let step = bpp as usize / 8;
+    let mut rgba = vec![0u8; w * hh * 4];
+    let mut any_alpha = false;
+    for y in 0..hh {
+        let src = &px[(if top_down { y } else { hh - 1 - y }) * stride..];
+        let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
+        for x in 0..w {
+            let s = &src[x * step..x * step + step];
+            dst[x * 4] = s[2];
+            dst[x * 4 + 1] = s[1];
+            dst[x * 4 + 2] = s[0];
+            let a = if step == 4 { s[3] } else { 255 };
+            any_alpha |= a != 0;
+            dst[x * 4 + 3] = a;
+        }
+    }
+    // Most apps leave the alpha byte at 0 in 32 bpp DIBs: that means opaque, not invisible.
+    if !any_alpha {
+        rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, hh as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().map_err(|e| AppError::io(format!("PNG encode failed: {e}")))?;
+        wr.write_image_data(&rgba).map_err(|e| AppError::io(format!("PNG encode failed: {e}")))?;
+    }
+    Ok(out)
+}
+
+fn stamp() -> String {
+    // SAFETY: GetLocalTime has no preconditions.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// Text that parses as a JSON object/array is saved as .json; everything else as .txt.
+fn text_ext(s: &str) -> &'static str {
+    let t = s.trim();
+    let looks = (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']'));
+    if looks && serde_json::from_str::<serde_json::Value>(t).is_ok() {
+        "json"
+    } else {
+        "txt"
+    }
+}
+
+/// Writes pasted data into `dir` under a fresh name; undoable like "New file". Returns the path.
+pub async fn save_pasted(dir: &str, data: Pasted) -> AppResult<String> {
+    use std::io::Write;
+    let dir = norm_path(dir);
+    if crate::fs::attributes(&dir).is_none_or(|a| a & FA_DIRECTORY == 0) {
+        return Err(AppError::not_found(format!("Folder not found: {dir}")));
+    }
+    let (name, bytes) = match data {
+        Pasted::Png(b) => (format!("Pasted image {}.png", stamp()), b),
+        Pasted::Text(s) => {
+            // Windows line endings, like Notepad saves.
+            let body = s.replace("\r\n", "\n").replace('\n', "\r\n");
+            (format!("Pasted text {}.{}", stamp(), text_ext(&s)), body.into_bytes())
+        }
+    };
+    for _ in 0..5 {
+        let path = unique_path(&dir, &name, false);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(long_path(&path)) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(&bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(long_path(&path));
+                    return Err(AppError::from(e).ctx(&path));
+                }
+                push_undo(UndoOp::Create { path: path.clone(), dir: false });
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(AppError::from(e).ctx(&path)),
+        }
+    }
+    Err(AppError::exists("Could not find a free name"))
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+
+    #[test]
+    fn dib_bottom_up_24bpp() {
+        // 2x2, bottom-up: bottom row red, blue; top row green, white.
+        let mut b = vec![0u8; 40];
+        b[0..4].copy_from_slice(&40u32.to_le_bytes());
+        b[4..8].copy_from_slice(&2i32.to_le_bytes());
+        b[8..12].copy_from_slice(&2i32.to_le_bytes());
+        b[12..14].copy_from_slice(&1u16.to_le_bytes());
+        b[14..16].copy_from_slice(&24u16.to_le_bytes());
+        b.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]); // red, blue + pad
+        b.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]); // green, white + pad
+        let png = dib_to_png(&b).unwrap();
+        let dec = png::Decoder::new(std::io::Cursor::new(png));
+        let mut r = dec.read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[0..4], &[0, 255, 0, 255]); // top-left green
+        assert_eq!(&buf[8..12], &[255, 0, 0, 255]); // bottom-left red
+    }
+
+    #[test]
+    fn json_detection() {
+        assert_eq!(text_ext("{\"a\": 1}"), "json");
+        assert_eq!(text_ext("[1, 2]"), "json");
+        assert_eq!(text_ext("{not json}"), "txt");
+        assert_eq!(text_ext("hello"), "txt");
+    }
+}

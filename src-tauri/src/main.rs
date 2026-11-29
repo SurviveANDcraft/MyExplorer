@@ -77,6 +77,8 @@ fn main() {
             commands::open_terminal,
             commands::clipboard_write_files,
             commands::clipboard_read_files,
+            commands::clipboard_paste_data,
+            commands::recent_changes,
             commands::search,
             commands::index_status,
             commands::record_visit,
