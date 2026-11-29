@@ -160,6 +160,18 @@ export interface Commands {
   list_subdirs(a: { path: string; showHidden: boolean }): string[];
   /** UTF-8 (lossy) text preview, at most maxBytes. Rejects 'unsupported' if binary or Cloud. */
   read_text(a: { path: string; maxBytes: number }): string;
+  pdf_info(a: { path: string }): PdfInfo;
+  sheet_read(a: { path: string; sheet?: number }): SheetData;
+  video_open(a: { path: string; volume: number; muted: boolean; paused: boolean }): { id: number; gen: number; hwnd: number };
+  /** Physical px relative to the window's client area. */
+  video_place(a: { id: number; x: number; y: number; w: number; h: number; visible: boolean }): void;
+  video_control(a: { id: number; cmd: VideoCmd; value?: number }): void;
+  video_close(a: { id: number }): void;
+  video_info(a: { id: number }): Record<string, string>;
+  /** Colours are COLORREF (0x00BBGGRR). Readiness arrives as 'office-state'. */
+  office_open(a: { path: string; bg: number; fg: number }): { id: number; hwnd: number };
+  office_place(a: { id: number; x: number; y: number; w: number; h: number; visible: boolean }): void;
+  office_close(a: { id: number }): void;
   /** Recursive total of everything inside a folder. null = superseded by a newer request. */
   dir_size(a: { path: string }): DirSize | null;
   /** Abort the in-flight dir_size, if any. */
@@ -264,6 +276,10 @@ export interface Events {
   'app:open': LaunchReq;
   'grep:batch': GrepBatch;
   'archive:progress': ArchiveProgress;
+  'video-state': VideoState;
+  'surface-click': { hwnd: number; double: boolean };
+  'surface-key': { hwnd: number; key: string };
+  'office-state': { id: number; ready: boolean; error: string | null };
   'disk:changed': number;                         // index contents or folder sizes changed            // another launch (e.g. a folder double-clicked on the desktop) was forwarded here
 }
 
@@ -279,3 +295,37 @@ export interface LaunchReq { path: string | null; select: string | null }
 //                       (falls back to the icon; never hydrates Cloud files)
 //   Sizes: 16 | 32 | 48 | 96 | 256. Responses are PNG, cache-control immutable.
 // Media/PDF preview uses Tauri's asset protocol: convertFileSrc(path).
+
+/** Page sizes in CSS px at 100% (rotation applied). */
+export interface PdfInfo { pages: [number, number][]; protected: boolean }
+
+export interface CellStyle { b?: boolean; i?: boolean; u?: boolean; s?: boolean; color?: string; bg?: string; align?: 'l' | 'c' | 'r'; valign?: 't' | 'c'; wrap?: boolean; /** pt × 10 */ size?: number; font?: string }
+export interface SheetData {
+  /** Workbook sheet names (empty for csv/tsv). */
+  sheets: string[];
+  active: number;
+  rows: string[][];
+  cellStyles: number[][];
+  styles: CellStyle[];
+  /** Excel character units. */
+  colWidths: number[];
+  defaultWidth: number;
+  /** px per sheet row (missing → defaultHeight). */
+  rowHeights: number[];
+  defaultHeight: number;
+  /** Workbook default font and size (pt). */
+  font: string | null;
+  fontSize: number;
+  /** [row0, col0, row1, col1], inclusive. */
+  merges: [number, number, number, number][];
+  cols: number;
+  totalRows: number;
+  truncated: boolean;
+  header: boolean;
+}
+
+export type VideoCmd = 'toggle' | 'play' | 'pause' | 'scrub' | 'seek' | 'skip' | 'volume' | 'mute' | 'frame' | 'speed';
+export interface VideoState {
+  id: number; gen: number; pos: number; dur: number; paused: boolean; volume: number; muted: boolean;
+  ended: boolean; loaded: boolean; buffering: boolean; width: number; height: number; fps: number; codec: string; error: string | null;
+}
