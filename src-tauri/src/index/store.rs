@@ -220,7 +220,9 @@ impl Index {
             }
             write_u32s(&mut w, &flat)?;
             w.write_all(&(self.deleted as u64).to_le_bytes())?;
-            w.flush()?;
+            // On disk before the rename: after a power cut or crash the old file stays whole instead
+            // of becoming a renamed file full of zeros.
+            w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
         std::fs::rename(&tmp, path)
     }
@@ -273,6 +275,10 @@ impl Index {
         .iter()
         .all(|&l| l == n)
             && ix.parent.len() == n;
+        // Columns of the wrong length (a damaged file) must be rejected before indexing into them.
+        if !ok {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt index"));
+        }
         let bounds_ok = (0..n).all(|i| {
             (ix.name_off[i] as usize + ix.name_len[i] as usize) <= ix.names.len()
                 && (ix.low_off[i] as usize + ix.low_len[i] as usize) <= ix.lower.len()
@@ -280,7 +286,7 @@ impl Index {
                 && (ix.first_child[i] as usize + ix.child_count[i] as usize) <= n
         }) && ix.roots.iter().all(|&r| (r as usize) < n)
             && ix.extra_children.values().flatten().all(|&c| (c as usize) < n);
-        if !ok || !bounds_ok {
+        if !bounds_ok {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt index"));
         }
         Ok(ix)
@@ -456,4 +462,31 @@ fn walk_dir<'s>(s: &rayon::Scope<'s>, idx: &'s Mutex<Index>, id: u32, path: Stri
 pub fn walk_pool() -> Option<rayon::ThreadPool> {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
     rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("walk-{i}")).build().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A save cut short by a power loss leaves the file's tail zeroed: loading must fail cleanly
+    /// (so the index is rebuilt), never panic.
+    #[test]
+    fn damaged_cache_is_rejected() {
+        let mut ix = Index::default();
+        ix.add_root("X:");
+        let dir = std::env::temp_dir().join(format!("mx-idx-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("index.bin");
+        ix.save(&p).unwrap();
+        assert!(Index::load(&p).is_ok());
+        let mut b = std::fs::read(&p).unwrap();
+        let names_end = 8 + 8 + 8 + ix.names.len();
+        b[names_end..].fill(0);
+        std::fs::write(&p, &b).unwrap();
+        assert!(Index::load(&p).is_err());
+        b.truncate(20);
+        std::fs::write(&p, &b).unwrap();
+        assert!(Index::load(&p).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

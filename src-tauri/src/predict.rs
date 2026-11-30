@@ -80,8 +80,12 @@ fn settings_path() -> std::path::PathBuf {
 }
 
 fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, data)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?; // a power cut mustn't leave a renamed, empty file
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
