@@ -34,6 +34,8 @@ export interface Settings {
   storageIgnored: string[];
   /** Tabs open when the app last ran (offered back on launch). See state/session.ts. */
   session: SavedSession | null;
+  /** Remember recent searches and offer them under the search box. Off by default. */
+  searchHistory: boolean;
   /** The last few searches, newest first. See state/searches.ts. */
   recentSearches: SavedSearch[];
   /** Split view: left pane's share of the width (0–1). */
@@ -71,6 +73,7 @@ export const DEFAULTS: Settings = {
   columns: { name: 340, modified: 172, type: 168, size: 96, folder: 300 },
   storageIgnored: [],
   session: null,
+  searchHistory: false,
   recentSearches: [],
   splitRatio: 0.5,
 };

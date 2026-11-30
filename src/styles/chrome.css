@@ -97,6 +97,20 @@
 .searchbox input::placeholder { color: var(--text-3); }
 .searchbox .scope { color: var(--text-2); }
 .searchbox .scope.on { color: var(--accent-text); background: var(--sel); }
+.searchbox { position: relative; }
+.search-drop { position: absolute; z-index: 900; top: calc(100% + 6px); left: 0; right: 0; padding: 4px; animation: search-drop-in var(--t-press, 0.12s) var(--ease-out, ease-out); }
+@keyframes search-drop-in { from { opacity: 0; transform: translateY(-4px); } }
+.search-drop-head { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 2px 0 8px; font-size: var(--fs-xs); color: var(--text-3); }
+.search-drop-head > span { flex: 1 1 auto; }
+.search-drop-link { border: 0; background: none; padding: 2px 4px; font: inherit; color: var(--text-2); border-radius: var(--r-sm); cursor: default; }
+.search-drop-link:hover { color: var(--text); background: var(--hover); }
+.search-drop-item { gap: 8px; cursor: default; }
+.search-drop-item > .ic { flex: none; color: var(--text-3); }
+.search-drop-q { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-drop-sub { flex: 1 1 auto; min-width: 0; font-size: var(--fs-xs); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-drop-x { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border: 0; background: none; color: var(--text-3); border-radius: var(--r-sm); opacity: 0; }
+.search-drop-item.hi .search-drop-x { opacity: 1; }
+.search-drop-x:hover { color: var(--text); background: var(--pressed); }
 
 /* ── Command bar ──────────────────────────────────────────────────────────── */
 .cmdbar { display: flex; align-items: center; gap: 2px; padding: 0 8px 4px; min-width: 0; overflow: hidden; }

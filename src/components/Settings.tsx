@@ -85,6 +85,9 @@ function Behavior() {
       <Field label="Remembered folder views" hint={`${Object.keys(settings.folderViews).length} folders`}>
         <button class="btn btn-text btn-outline" onClick={() => setSettings('folderViews', {})}>Reset</button>
       </Field>
+      <Field label="Recent searches" hint="Show your last searches under the search box when you click into it">
+        <Toggle label="Recent searches" value={settings.searchHistory} onChange={(v) => { setSettings('searchHistory', v); if (!v) setSettings('recentSearches', []); }} />
+      </Field>
       <div class="st-group">Advanced</div>
       <Field label={<>Search in files <span class="beta">Beta</span></>} hint="Searches the text inside your files from the search box (Ctrl+Shift+G). Still in beta: results and ranking may change.">
         <Toggle label="Search in files" value={settings.contentSearch} onChange={(v) => setSettings('contentSearch', v)} />

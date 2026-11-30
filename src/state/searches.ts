@@ -1,8 +1,12 @@
-// Recent searches: the last few searches the user actually settled on, shown in the sidebar.
+// Recent searches (opt-in): the last few searches the user settled on, offered under the search box.
 // A search is remembered once it has stayed unchanged for a moment and found something, so
 // half-typed queries and dead ends never show up.
+import { createSignal } from 'solid-js';
+import { samePath } from '../lib/fs';
 import { SavedSearch, setSettings, settings } from './settings';
+import { activeTab, currentDir, navigate, setSearchQuery } from './tabs';
 import type { SearchState, Tab } from './tabs';
+import { setSearchContent, setSearchEverywhere } from './ui';
 
 const KEEP = 5;
 const SETTLE_MS = 1800;
@@ -38,7 +42,7 @@ function remember(x: SavedSearch) {
 export function noteSearch(t: Tab) {
   clearTimeout(timers.get(t.id));
   const s = t.search();
-  if (!s) return;
+  if (!s || !settings.searchHistory) return;
   const loc = t.loc();
   const dir = loc.kind === 'dir' ? loc.path : null;
   timers.set(t.id, window.setTimeout(() => {
@@ -59,7 +63,22 @@ export function noteSearch(t: Tab) {
 
 export const forgetSearch = (x: SavedSearch) => setSettings('recentSearches', (l) => l.filter((e) => e !== x && !(e.at === x.at && e.query === x.query)));
 export const clearSearches = () => setSettings('recentSearches', []);
-export const recentSearches = () => settings.recentSearches;
+export const recentSearches = () => (settings.searchHistory ? settings.recentSearches : []);
+
+/** The dropdown under the search box is open (native preview windows hide while it is). */
+export const [searchDropOpen, setSearchDropOpen] = createSignal(false);
+
+/** Run a remembered search again in the active tab, in the same place with the same filters. */
+export function rerunSearch(x: SavedSearch) {
+  const t = activeTab();
+  if (x.scope && !samePath(currentDir(t), x.scope)) navigate(t, { kind: 'dir', path: x.scope });
+  setSearchEverywhere(!x.scope);
+  setSearchContent(!!x.content);
+  setSearchQuery(t, {
+    query: x.query, everywhere: !x.scope, kind: x.kind, date: x.date, size: x.size,
+    content: !!x.content, caseSensitive: x.caseSensitive, wholeWord: x.wholeWord, regex: x.regex,
+  });
+}
 
 /** Short description of the filters, e.g. "Images · This week · In files". */
 export function searchSummary(x: SavedSearch) {

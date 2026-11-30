@@ -1,4 +1,5 @@
 import { createEffect, onCleanup } from 'solid-js';
+import { searchDropOpen } from '../../state/searches';
 import { menu, paletteOpen, quickLook, settingsOpen } from '../../state/ui';
 
 export interface SurfaceRect { x: number; y: number; w: number; h: number; visible: boolean }
@@ -11,7 +12,7 @@ export interface SurfaceRect { x: number; y: number; w: number; h: number; visib
 export function trackSurface(el: () => HTMLElement | undefined, mode: 'pane' | 'look', place: (r: SurfaceRect) => void, enabled: () => boolean = () => true) {
   let last = '';
   let raf = 0;
-  const covered = () => !!menu() || paletteOpen() || settingsOpen() || (mode === 'pane' && quickLook());
+  const covered = () => !!menu() || paletteOpen() || settingsOpen() || searchDropOpen() || (mode === 'pane' && quickLook());
   const update = () => {
     const node = el();
     if (!node) return;

@@ -5,50 +5,8 @@ import { join, samePath } from '../lib/fs';
 import { Icon, IconName } from '../lib/icons';
 import { setSettings, settings } from '../state/settings';
 import { displayName, driveLabel, drives, frecentDirs, iconForPath, known, knownEntries } from '../state/system';
-import { clearSearches, forgetSearch, recentSearches, searchSummary } from '../state/searches';
-import type { SavedSearch } from '../state/settings';
-import { activeTab, currentDir, navigate, openDir, setSearchQuery } from '../state/tabs';
-import { focusSearch, MenuItem, openMenu, setSearchContent, setSearchEverywhere, toastError } from '../state/ui';
-
-/** Run a remembered search again in the active tab, in the same place with the same filters. */
-function rerun(x: SavedSearch) {
-  const t = activeTab();
-  if (x.scope && !samePath(currentDir(t), x.scope)) navigate(t, { kind: 'dir', path: x.scope });
-  setSearchEverywhere(!x.scope);
-  setSearchContent(!!x.content);
-  setSearchQuery(t, {
-    query: x.query, everywhere: !x.scope, kind: x.kind, date: x.date, size: x.size,
-    content: !!x.content, caseSensitive: x.caseSensitive, wholeWord: x.wholeWord, regex: x.regex,
-  });
-  focusSearch();
-}
-
-function SearchItem(p: { s: SavedSearch }) {
-  const summary = () => searchSummary(p.s);
-  const where = () => (p.s.scope ? displayName(p.s.scope) : 'Everywhere');
-  const active = () => {
-    const cur = activeTab().search();
-    return !!cur && cur.query.trim() === p.s.query && (!p.s.scope ? cur.everywhere : !cur.everywhere && samePath(currentDir(), p.s.scope));
-  };
-  return (
-    <div class="sb-item sb-top sb-search" classList={{ active: active() }} title={`${p.s.query}${summary() ? ` · ${summary()}` : ''}\nIn ${p.s.scope ?? 'all drives'}`}
-      onClick={() => rerun(p.s)}
-      onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY, items: [
-        { label: 'Search again', icon: 'search', run: () => rerun(p.s) },
-        { sep: true },
-        { label: 'Remove', icon: 'close', run: () => forgetSearch(p.s) },
-        { label: 'Clear recent searches', icon: 'trash', run: clearSearches },
-      ] }); }}>
-      <span class="sb-chev-space" />
-      <Icon name={p.s.content ? 'fileSearch' : 'search'} />
-      <span class="sb-label sb-search-text">
-        <span class="sb-search-q">{p.s.query || summary() || 'Search'}</span>
-        <span class="sb-search-sub">{p.s.query && summary() ? `${summary()} · ${where()}` : where()}</span>
-      </span>
-      <button class="sb-x" tabindex="-1" aria-label="Remove" onClick={(e) => { e.stopPropagation(); forgetSearch(p.s); }}><Icon name="close" size={12} /></button>
-    </div>
-  );
-}
+import { activeTab, currentDir, navigate, openDir } from '../state/tabs';
+import { MenuItem, openMenu, toastError } from '../state/ui';
 
 function folderMenu(path: string, pinned: boolean): MenuItem[] {
   return [
@@ -173,11 +131,6 @@ export function Sidebar() {
                 <Node path={path} depth={0} pinned onPointerDown={(e) => reorderPinned(e, i(), pinList)} />
               )}</For>
             </div>
-          </Section>
-        </Show>
-        <Show when={recentSearches().length}>
-          <Section title="Recent searches">
-            <For each={recentSearches()}>{(s) => <SearchItem s={s} />}</For>
           </Section>
         </Show>
         <Show when={frequent().length}>
