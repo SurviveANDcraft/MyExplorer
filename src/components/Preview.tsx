@@ -1,11 +1,15 @@
 import { createEffect, createResource, createSignal, Match, on, onCleanup, Show, Switch } from 'solid-js';
 import { fileSrc, invoke } from '../ipc/invoke';
 import type { AppError } from '../ipc/types';
-import { fmtDateLong, fmtSize, isCloud, isDir, previewKind } from '../lib/fs';
+import { extOf, fmtDateLong, fmtSize, isCloud, isDir, previewKind } from '../lib/fs';
 import { Icon } from '../lib/icons';
 import { LANG_LABEL, langFor } from '../lib/langs';
 import { toastError } from '../state/ui';
 import { FileIcon } from './FileIcon';
+import { PdfView } from './viewers/PdfView';
+import { SheetView } from './viewers/SheetView';
+import { VideoView } from './viewers/VideoView';
+import { HANDLER_EXT, OfficeView } from './viewers/OfficeView';
 
 export interface PreviewTarget { path: string; name: string; flags: number; modified: number }
 
@@ -117,6 +121,11 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
     catch (e) { if ((e as AppError).code !== 'unsupported') toastError(e, "Couldn't read the file"); return null; }
   });
   const [mediaFailed, setMediaFailed] = createSignal<string | null>(null);
+  // Native page renderer first; the browser viewer only for PDFs it can't open (e.g. password-protected).
+  const [pdfNative, setPdfNative] = createSignal(true);
+  // mpv plays every common codec (HEVC, ProRes, AV1...); the browser <video> is only a fallback.
+  const [videoNative, setVideoNative] = createSignal(true);
+  const [officeNative, setOfficeNative] = createSignal(true);
   const media = () => { const s = src(); return s && s !== mediaFailed() ? s : null; };
 
   const Fallback = () => (
@@ -133,14 +142,26 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
           <Match when={kind() === 'image' && media()}>
             <img class="pv-img" src={media()!} decoding="async" alt="" draggable={false} onError={() => setMediaFailed(media())} />
           </Match>
+          <Match when={kind() === 'video' && src() && videoNative()}>
+            <VideoView path={p.item.path} mode={p.mode} onFail={() => setVideoNative(false)} />
+          </Match>
           <Match when={kind() === 'video' && media()}>
             <video class="pv-media" src={media()!} controls autoplay onError={() => setMediaFailed(media())} />
           </Match>
           <Match when={kind() === 'audio' && media()}>
             <div class="pv-audio"><Fallback /><audio src={media()!} controls autoplay onError={() => setMediaFailed(media())} /></div>
           </Match>
-          <Match when={kind() === 'pdf' && media()}>
+          <Match when={kind() === 'pdf' && media() && !pdfNative()}>
             <iframe class="pv-pdf" src={media()!} title={p.item.name} />
+          </Match>
+          <Match when={kind() === 'pdf' && media()}>
+            <PdfView path={p.item.path} modified={p.item.modified} mode={p.mode} onFail={() => setPdfNative(false)} />
+          </Match>
+          <Match when={kind() === 'sheet' && src() && extOf(p.item.name) !== 'numbers'}>
+            <SheetView path={p.item.path} modified={p.item.modified} mode={p.mode} />
+          </Match>
+          <Match when={src() && officeNative() && HANDLER_EXT.has(extOf(p.item.name))}>
+            <OfficeView path={p.item.path} mode={p.mode} placeholder={() => <Fallback />} onFail={() => setOfficeNative(false)} />
           </Match>
           <Match when={kind() === 'font' && media()}>
             <FontSample src={media()!} />

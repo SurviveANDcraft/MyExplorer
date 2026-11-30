@@ -14,6 +14,7 @@ mod index;
 mod integration;
 mod launch;
 mod predict;
+mod preview;
 mod shellmenu;
 mod shellops;
 mod sta;
@@ -51,6 +52,10 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("thumb", |_ctx, req, responder| {
             let uri = req.uri().to_string();
             sta::THUMBS.spawn(move || responder.respond(images::thumb_response(&uri)));
+        })
+        .register_asynchronous_uri_scheme_protocol("pdf", |_ctx, req, responder| {
+            let uri = req.uri().to_string();
+            preview::pdf::POOL.spawn(move || responder.respond(preview::pdf::page_response(&uri)));
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_dir,
@@ -113,6 +118,16 @@ fn main() {
             commands::disk_release,
             commands::recycle_bin_info,
             commands::empty_recycle_bin,
+            preview::pdf_info,
+            preview::sheet_read,
+            preview::video_open,
+            preview::video_place,
+            preview::video_control,
+            preview::video_close,
+            preview::video_info,
+            preview::office_open,
+            preview::office_place,
+            preview::office_close,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());
@@ -131,6 +146,7 @@ fn main() {
             index::warmup();
             index::start();
             agent::start_gui();
+            preview::warmup();
             std::thread::spawn(|| {
                 let _ = &*fs::HOME;
                 predict::version();

@@ -76,7 +76,7 @@ export type Kind = 'folder' | 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'co
 const KIND: Record<string, Kind> = {};
 const reg = (k: Kind, exts: string) => exts.split(' ').forEach((e) => (KIND[e] = k));
 reg('image', 'jpg jpeg png gif webp bmp svg ico heic avif tif tiff');
-reg('video', 'mp4 mov mkv avi webm wmv m4v');
+reg('video', 'mp4 mov mkv avi webm wmv m4v mxf mts m2ts ts flv 3gp ogv mpg mpeg vob hevc y4m');
 reg('audio', 'mp3 flac m4a wav ogg aac wma opus');
 reg('pdf', 'pdf');
 reg('text', 'txt md log ini cfg csv tsv nfo rtf');
@@ -89,7 +89,9 @@ reg('exe', 'exe msi bat cmd com appx msix');
 reg('font', 'ttf otf woff woff2');
 reg('link', 'lnk url');
 export const kindOf = (name: string, flags: number): Kind => (isDir(flags) ? 'folder' : KIND[extOf(name)] ?? 'file');
+const GRID = new Set(['csv', 'tsv', 'tab']);
 export const previewKind = (name: string, flags: number) => {
+  if (!isDir(flags) && GRID.has(extOf(name))) return 'sheet';
   const k = kindOf(name, flags);
   if (k === 'folder' || k === 'image') return k;
   if (langFor(name)) return 'code';
