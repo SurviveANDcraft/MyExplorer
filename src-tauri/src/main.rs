@@ -125,9 +125,7 @@ fn main() {
             preview::video_control,
             preview::video_close,
             preview::video_info,
-            preview::office_open,
-            preview::office_place,
-            preview::office_close,
+            preview::office_pdf,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

@@ -29,9 +29,21 @@
 .sheet-rownums { position: sticky; left: 0; width: var(--gut); height: 0; z-index: 2; }
 .sheet-rownum { position: absolute; left: 0; width: var(--gut); display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; box-sizing: border-box; overflow: hidden; background: var(--head-bg); color: var(--head-fg); font-size: 11px; font-variant-numeric: tabular-nums; box-shadow: inset -1px -1px 0 var(--grid); }
 .sheet-cells { position: absolute; }
+.sheet-scroll { cursor: cell; outline: none; }
+.sheet-wrap.is-panning .sheet-scroll { cursor: grabbing; }
+.sheet-colhead.is-sel, .sheet-rownum.is-sel { color: var(--accent); font-weight: 600; background: color-mix(in srgb, var(--accent) 12%, var(--head-bg)); box-shadow: inset -1px -1px 0 var(--grid), inset 0 -2px 0 var(--accent); }
+.sheet-rownum.is-sel { box-shadow: inset -1px -1px 0 var(--grid), inset -2px 0 0 var(--accent); }
+.sheet-sel { position: absolute; z-index: 2; box-sizing: border-box; border: 2px solid var(--accent); margin: -1px 0 0 -1px; padding: 1px; pointer-events: none; border-radius: 1px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7); }
+.sheet-scroll::-webkit-scrollbar { width: 14px; height: 14px; }
+.sheet-scroll::-webkit-scrollbar-thumb { background-color: rgba(0, 0, 0, 0.26); border-width: 4px; }
+.sheet-scroll::-webkit-scrollbar-thumb:hover { background-color: rgba(0, 0, 0, 0.45); border-width: 3px; }
+.sheet-wrap:not(.sheet-paper) .sheet-scroll::-webkit-scrollbar-thumb { background-color: var(--text-3); }
+.sheet-ref { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--text-2); }
+.sheet-ref b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sheet-ref-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; user-select: text; }
 .sheet-vline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid); }
 .sheet-hline { position: absolute; left: 0; right: 0; height: 1px; background: var(--grid); }
-.sheet-cell { position: absolute; box-sizing: border-box; display: flex; align-items: flex-end; padding: 2px 4px; white-space: nowrap; overflow: hidden; user-select: text; line-height: 1.2; }
+.sheet-cell { position: absolute; box-sizing: border-box; display: flex; align-items: flex-end; padding: 2px 4px; white-space: nowrap; overflow: hidden; user-select: none; line-height: 1.2; }
 .sheet-cell > span { overflow: hidden; min-width: 0; }
 .sheet-cell.is-over { overflow: visible; z-index: 1; }
 .sheet-cell.is-over > span { flex: none; }
@@ -72,7 +84,9 @@
 .vid-meta { flex: none; padding: 2px 7px; border-radius: var(--r-sm); background: var(--hover); color: var(--text-2); font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
 
 /* Documents through system preview handlers */
-.office { position: relative; display: flex; min-height: 0; min-width: 0; background: var(--surface-sunk); }
-.office-wait { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.office-wait { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
 .office-wait .pv-icon { min-height: 0; padding-bottom: 8px; }
+.office-note { opacity: 0; animation: office-in 0.2s ease 0.3s forwards; display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: var(--fs-sm); }
+@keyframes office-in { to { opacity: 1; } }
+.office-note .office-spin { width: 14px; height: 14px; }
 .office-spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--text) 14%, transparent); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }

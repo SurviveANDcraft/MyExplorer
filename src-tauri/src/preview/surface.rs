@@ -1,9 +1,9 @@
 //! Native child windows laid exactly over a DOM rect of the webview, for content WebView2 can't
-//! draw itself (mpv video, Office preview handlers). Created on the main (UI) thread; positioned
+//! draw itself (mpv video). Created on the main (UI) thread; positioned
 //! asynchronously from any thread.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Once};
+use std::sync::{LazyLock, Once};
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -19,10 +19,8 @@ use crate::util::*;
 const CLASS: &str = "MyExplorerPreviewSurface";
 static REGISTER: Once = Once::new();
 
-type SizeFn = Arc<dyn Fn(i32, i32) + Send + Sync>;
 struct Meta {
     bg: COLORREF,
-    on_size: Option<SizeFn>,
 }
 static META: LazyLock<Mutex<HashMap<isize, Meta>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -50,14 +48,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             emit("surface-click", Click { hwnd: hwnd.0 as isize, double: msg == WM_LBUTTONDBLCLK });
-            LRESULT(0)
-        }
-        WM_SIZE => {
-            let (w, h) = ((lp.0 & 0xffff) as i32, ((lp.0 >> 16) & 0xffff) as i32);
-            let cb = META.lock().get(&(hwnd.0 as isize)).and_then(|m| m.on_size.clone());
-            if let Some(cb) = cb {
-                cb(w, h);
-            }
             LRESULT(0)
         }
         WM_NCDESTROY => {
@@ -125,14 +115,8 @@ pub fn create(bg: u32) -> AppResult<isize> {
         )
     }
     .map_err(|e| AppError::io(format!("Couldn't create preview surface: {}", e.message())))?;
-    META.lock().insert(hwnd.0 as isize, Meta { bg: COLORREF(bg), on_size: None });
+    META.lock().insert(hwnd.0 as isize, Meta { bg: COLORREF(bg) });
     Ok(hwnd.0 as isize)
-}
-
-pub fn on_size(hwnd: isize, f: SizeFn) {
-    if let Some(m) = META.lock().get_mut(&hwnd) {
-        m.on_size = Some(f);
-    }
 }
 
 /// Position in physical px relative to the main window's client area; never blocks.

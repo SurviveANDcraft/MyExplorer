@@ -9,7 +9,7 @@ import { FileIcon } from './FileIcon';
 import { PdfView } from './viewers/PdfView';
 import { SheetView } from './viewers/SheetView';
 import { VideoView } from './viewers/VideoView';
-import { HANDLER_EXT, OfficeView } from './viewers/OfficeView';
+import { OFFICE_EXT, OfficeView } from './viewers/OfficeView';
 
 export interface PreviewTarget { path: string; name: string; flags: number; modified: number }
 
@@ -160,8 +160,8 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
           <Match when={kind() === 'sheet' && src() && extOf(p.item.name) !== 'numbers'}>
             <SheetView path={p.item.path} modified={p.item.modified} mode={p.mode} />
           </Match>
-          <Match when={src() && officeNative() && HANDLER_EXT.has(extOf(p.item.name))}>
-            <OfficeView path={p.item.path} mode={p.mode} placeholder={() => <Fallback />} onFail={() => setOfficeNative(false)} />
+          <Match when={src() && !cloud() && officeNative() && OFFICE_EXT.has(extOf(p.item.name))}>
+            <OfficeView path={p.item.path} modified={p.item.modified} mode={p.mode} placeholder={() => <Fallback />} onFail={() => setOfficeNative(false)} />
           </Match>
           <Match when={kind() === 'font' && media()}>
             <FontSample src={media()!} />

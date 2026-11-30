@@ -1,4 +1,4 @@
-//! Rich previews: native PDF pages, spreadsheet grids, Office preview handlers and video.
+//! Rich previews: native PDF pages, spreadsheet grids, Office documents (as PDF) and video.
 
 mod pool;
 pub mod mpv;
@@ -58,19 +58,9 @@ pub fn video_info(id: u32) -> AppResult<std::collections::HashMap<String, String
     mpv::info(id)
 }
 
-// ── documents via system preview handlers ───────────────────────────────────
+// ── Word / PowerPoint, printed to PDF by Office and cached ──────────────────
 
 #[tauri::command]
-pub async fn office_open(path: String, bg: u32, fg: u32) -> AppResult<office::Opened> {
-    office::open(path, bg, fg).await
-}
-
-#[tauri::command]
-pub fn office_place(id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool) -> AppResult<()> {
-    office::place(id, x, y, w, h, visible)
-}
-
-#[tauri::command]
-pub fn office_close(id: u32) {
-    office::close(id)
+pub async fn office_pdf(path: String) -> AppResult<String> {
+    office::pdf(path).await
 }

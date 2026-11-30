@@ -29,7 +29,7 @@ function Page(p: { src: string | null; w: number; h: number }) {
   );
 }
 
-export function PdfView(p: { path: string; modified: number; mode: 'pane' | 'look'; onFail: () => void }) {
+export function PdfView(p: { path: string; modified: number; mode: 'pane' | 'look'; onFail: () => void; label?: string }) {
   const [info] = createResource(() => p.path, (path) => invoke('pdf_info', { path }).catch(() => (p.onFail(), null)));
   let scroller!: HTMLDivElement;
   const [box, setBox] = createSignal({ w: 0, h: 0 });
@@ -55,6 +55,8 @@ export function PdfView(p: { path: string; modified: number; mode: 'pane' | 'loo
     // Quick Look: whole first page in view when it fits (slides, single pages), else comfortable reading width.
     const [pw, ph] = pages[0];
     const byHeight = ((h - pad() * 2) * pw) / ph;
+    // Landscape pages (slides): one whole page at a time.
+    if (pw > ph) return Math.min(avail, byHeight);
     return Math.min(avail, Math.max(byHeight, Math.min(avail, 820)));
   });
   const layout = createMemo(() => {
@@ -150,7 +152,7 @@ export function PdfView(p: { path: string; modified: number; mode: 'pane' | 'loo
         </div>
       </div>
       <div class="pv-code-foot pdf-foot">
-        <span class="pv-code-lang">PDF</span>
+        <span class="pv-code-lang">{p.label ?? 'PDF'}</span>
         <Show when={total()}><span class="num">Page {current()} of {total()}</span></Show>
         <span class="pdf-zoom">
           <button class="btn btn-icon btn-sm" aria-label="Zoom out" onClick={() => step(-1)}><Icon name="minus" size={12} /></button>

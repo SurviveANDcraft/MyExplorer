@@ -1,4 +1,5 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
+import { lookKeys } from './viewers/keys';
 import { openIndex } from '../commands/actions';
 import { fmtSize, isDir } from '../lib/fs';
 import { Icon } from '../lib/icons';
@@ -69,6 +70,7 @@ export function QuickLook() {
   const item = useFocusedItem(40);
   onMount(() => popIn(panel));
   const onKey = (e: KeyboardEvent) => {
+    for (const h of lookKeys) if (h(e)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setQuickLook(false); }
     else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey) {
       e.preventDefault(); e.stopPropagation();

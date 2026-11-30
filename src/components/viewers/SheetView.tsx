@@ -1,7 +1,8 @@
-import { createMemo, createResource, createSignal, For, Index, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
 import { invoke } from '../../ipc/invoke';
 import type { CellStyle, SheetData } from '../../ipc/types';
 import { fmtCount } from '../../lib/fs';
+import { lookKeys } from './keys';
 
 const HEAD_H = 22;      // column-letter header
 const OVERSCAN = 8;
@@ -48,6 +49,7 @@ export function SheetView(p: { path: string; modified: number; mode: 'pane' | 'l
   const [data] = createResource(() => ({ path: p.path, sheet: sheet(), m: p.modified }), (a) =>
     invoke('sheet_read', { path: a.path, sheet: a.sheet }));
   let scroller: HTMLDivElement | undefined;
+  let wrap: HTMLDivElement | undefined;
   const [view, setView] = createSignal({ top: 0, left: 0, w: 0, h: 0 });
   const sync = () => scroller && setView({ top: scroller.scrollTop, left: scroller.scrollLeft, w: scroller.clientWidth, h: scroller.clientHeight });
   const ro = new ResizeObserver(sync);
@@ -143,18 +145,132 @@ export function SheetView(p: { path: string; modified: number; mode: 'pane' | 'l
     const n = s.totalRows - off();
     return `${s.truncated && isCsv() ? '~' : ''}${fmtCount(n)} ${n === 1 ? 'row' : 'rows'} × ${fmtCount(s.cols)} ${s.cols === 1 ? 'column' : 'columns'}`;
   };
-  const pickSheet = (i: number) => { setSheet(i); scroller?.scrollTo(0, 0); };
+  const pickSheet = (i: number) => { setSheet(i); setSel(null); scroller?.scrollTo(0, 0); };
+
+  // ── Navigation: drag to pan, click a cell to select it, keys move the selection ──────────
+  const [sel, setSel] = createSignal<{ r: number; c: number } | null>(null);
+  const [panning, setPanning] = createSignal(false);
+  createEffect(on(() => p.path, () => setSel(null), { defer: true }));
+  /** The merge (in grid coordinates) covering a cell, if any. */
+  const mergeAt = (r: number, c: number) => {
+    const sr = r + off();
+    const m = merges().list.find(([a, b, e, f]) => sr >= a && sr <= e && c >= b && c <= f);
+    return m ? { r0: m[0] - off(), c0: m[1], r1: Math.min(m[2] - off(), nrows() - 1), c1: Math.min(m[3], widths().length - 1) } : null;
+  };
+  const selBox = createMemo(() => {
+    const s = sel();
+    if (!s || !d()) return null;
+    const m = mergeAt(s.r, s.c) ?? { r0: s.r, c0: s.c, r1: s.r, c1: s.c };
+    const x = colX(), y = rowY();
+    return { ...m, left: x[m.c0], top: y[m.r0], width: x[m.c1 + 1] - x[m.c0], height: y[m.r1 + 1] - y[m.r0] };
+  });
+  const selText = () => {
+    const b = selBox();
+    return b ? d()?.rows[b.r0 + off()]?.[b.c0] ?? '' : '';
+  };
+  /** Scroll just enough to show the selected cell (header and row numbers are sticky). */
+  const reveal = () => {
+    const b = selBox();
+    if (!b || !scroller) return;
+    const vw = scroller.clientWidth - gutter(), vh = scroller.clientHeight - HEAD_H;
+    let l = scroller.scrollLeft, t = scroller.scrollTop;
+    if (b.left < l) l = b.left; else if (b.left + b.width > l + vw) l = Math.min(b.left, b.left + b.width - vw);
+    if (b.top < t) t = b.top; else if (b.top + b.height > t + vh) t = Math.min(b.top, b.top + b.height - vh);
+    if (l !== scroller.scrollLeft || t !== scroller.scrollTop) scroller.scrollTo(l, t);
+  };
+  const select = (r: number, c: number) => {
+    r = Math.max(0, Math.min(nrows() - 1, r));
+    c = Math.max(0, Math.min(widths().length - 1, c));
+    const m = mergeAt(r, c);
+    setSel(m ? { r: m.r0, c: m.c0 } : { r, c });
+    queueMicrotask(reveal);
+  };
+  const cellAt = (e: PointerEvent) => {
+    const b = scroller!.getBoundingClientRect();
+    const x = e.clientX - b.left + scroller!.scrollLeft - gutter();
+    const y = e.clientY - b.top + scroller!.scrollTop - HEAD_H;
+    if (x < 0 || y < 0 || x >= totalW() || y >= totalH()) return null;
+    return { r: floorIdx(rowY(), y), c: floorIdx(colX(), x) };
+  };
+  let drag: { x: number; y: number; l: number; t: number; id: number; moved: boolean } | null = null;
+  const onDown = (e: PointerEvent) => {
+    if (e.button !== 0 || !scroller) return;
+    // Clicks on the scrollbars keep their native behaviour.
+    const b = scroller.getBoundingClientRect();
+    if (e.clientX - b.left >= scroller.clientWidth || e.clientY - b.top >= scroller.clientHeight) return;
+    e.preventDefault();
+    scroller.focus({ preventScroll: true });
+    drag = { x: e.clientX, y: e.clientY, l: scroller.scrollLeft, t: scroller.scrollTop, id: e.pointerId, moved: false };
+    scroller.setPointerCapture(e.pointerId);
+  };
+  const onMove = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id || !scroller) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) { drag.moved = true; setPanning(true); }
+    scroller.scrollTo(drag.l - dx, drag.t - dy);
+  };
+  const onUp = (e: PointerEvent) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.moved && e.type === 'pointerup') { const c = cellAt(e); if (c) select(c.r, c.c); }
+    drag = null;
+    setPanning(false);
+  };
+  const pageRows = (r: number) => {
+    const y = rowY();
+    return Math.max(1, floorIdx(y, y[r] + (scroller?.clientHeight ?? 300) - HEAD_H - 24) - r);
+  };
+  /** True when the key was used. */
+  const handle = (e: KeyboardEvent): boolean => {
+    if (!scroller || !d() || e.altKey || e.metaKey) return false;
+    const focused = !!wrap?.contains(document.activeElement);
+    if (p.mode !== 'look' && !focused) return false;
+    const s = sel(), ctrl = e.ctrlKey, sc = scroller;
+    if (!s) {
+      // No cell chosen yet: page through the sheet; arrows keep moving between files.
+      const h = sc.clientHeight - HEAD_H - 24;
+      const by: Record<string, () => void> = {
+        PageDown: () => sc.scrollBy({ top: h }), PageUp: () => sc.scrollBy({ top: -h }),
+        Home: () => sc.scrollTo({ top: 0, left: 0 }), End: () => sc.scrollTo({ top: sc.scrollHeight }),
+      };
+      if (focused) { by.ArrowDown = () => select(0, 0); by.ArrowRight = by.ArrowDown; }
+      if (!by[e.key] || ctrl) return false;
+      by[e.key]();
+    } else {
+      const lastR = Math.max(0, rows().length - 1), lastC = Math.max(0, ncols() - 1);
+      const box = selBox()!;
+      const moves: Record<string, () => void> = {
+        ArrowDown: () => select(ctrl ? lastR : box.r1 + 1, s.c), ArrowUp: () => select(ctrl ? 0 : s.r - 1, s.c),
+        ArrowRight: () => select(s.r, ctrl ? lastC : box.c1 + 1), ArrowLeft: () => select(s.r, ctrl ? 0 : s.c - 1),
+        Enter: () => select(e.shiftKey ? s.r - 1 : box.r1 + 1, s.c), Tab: () => select(s.r, e.shiftKey ? s.c - 1 : box.c1 + 1),
+        PageDown: () => select(s.r + pageRows(s.r), s.c), PageUp: () => select(Math.max(0, s.r - pageRows(Math.max(0, s.r - 30))), s.c),
+        Home: () => select(ctrl ? 0 : s.r, 0), End: () => select(ctrl ? lastR : s.r, lastC),
+        Escape: () => setSel(null),
+      };
+      if (ctrl && (e.key === 'c' || e.key === 'C')) navigator.clipboard?.writeText(selText()).catch(() => {});
+      else if (moves[e.key]) moves[e.key]();
+      else return false;
+    }
+    return true;
+  };
+  const onKey = (e: KeyboardEvent) => { if (handle(e)) { e.preventDefault(); e.stopPropagation(); } };
+  onMount(() => {
+    if (p.mode === 'look') lookKeys.add(handle);
+    else window.addEventListener('keydown', onKey, true);
+  });
+  onCleanup(() => { lookKeys.delete(handle); window.removeEventListener('keydown', onKey, true); });
 
   return (
-    <div class="sheet-wrap" classList={{ 'sheet-paper': !isCsv() }}
+    <div class="sheet-wrap" ref={wrap} classList={{ 'sheet-paper': !isCsv(), 'is-panning': panning() }}
       style={!isCsv() && d() ? { '--sheet-font': d()!.font ? `"${d()!.font}", var(--font-ui)` : 'var(--font-ui)', '--sheet-size': `${d()!.fontSize || 11}pt` } : undefined}>
-      <div class="sheet-scroll" ref={bind} onScroll={sync} style={{ '--gut': `${gutter()}px` }}>
+      <div class="sheet-scroll" ref={bind} tabIndex={-1} onScroll={sync} style={{ '--gut': `${gutter()}px` }}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         <Show when={d()}>
           <div class="sheet-canvas" style={{ width: `${gutter() + totalW()}px`, height: `${HEAD_H + totalH()}px` }}>
             <div class="sheet-head" style={{ width: `${gutter() + totalW()}px` }}>
               <div class="sheet-corner" />
               <For each={visibleCols()}>{(c) => (
-                <div class="sheet-colhead" classList={{ 'is-label': header() }} style={{ left: `${gutter() + colX()[c]}px`, width: `${widths()[c]}px` }}
+                <div class="sheet-colhead" classList={{ 'is-label': header(), 'is-sel': !!selBox() && c >= selBox()!.c0 && c <= selBox()!.c1 }} style={{ left: `${gutter() + colX()[c]}px`, width: `${widths()[c]}px` }}
                   title={header() ? d()!.rows[0][c] : undefined}>
                   {header() ? d()!.rows[0][c] ?? '' : colName(c)}
                 </div>
@@ -162,7 +278,7 @@ export function SheetView(p: { path: string; modified: number; mode: 'pane' | 'l
             </div>
             <div class="sheet-rownums">
               <Index each={visibleRows()}>{(r) => (
-                <div class="sheet-rownum" style={{ top: `${rowY()[r()]}px`, height: `${heights()[r()]}px`, display: heights()[r()] ? undefined : 'none' }}>{r() + 1}</div>
+                <div class="sheet-rownum" classList={{ 'is-sel': !!selBox() && r() >= selBox()!.r0 && r() <= selBox()!.r1 }} style={{ top: `${rowY()[r()]}px`, height: `${heights()[r()]}px`, display: heights()[r()] ? undefined : 'none' }}>{r() + 1}</div>
               )}</Index>
             </div>
             <div class="sheet-cells" style={{ left: `${gutter()}px`, top: `${HEAD_H}px`, width: `${totalW()}px`, height: `${totalH()}px` }}>
@@ -185,6 +301,9 @@ export function SheetView(p: { path: string; modified: number; mode: 'pane' | 'l
                   </div>
                 );
               }}</For>
+              <Show when={selBox()}>{(b) => (
+                <div class="sheet-sel" style={{ left: `${b().left}px`, top: `${b().top}px`, width: `${b().width}px`, height: `${b().height}px` }} />
+              )}</Show>
             </div>
           </div>
         </Show>
@@ -197,6 +316,9 @@ export function SheetView(p: { path: string; modified: number; mode: 'pane' | 'l
             )}</For>
           </div>
         </Show>
+        <Show when={selBox()}>{(b) => (
+          <span class="sheet-ref"><b>{colName(b().c0)}{b().r0 + 1}</b><span class="sheet-ref-val" title={selText()}>{selText()}</span></span>
+        )}</Show>
         <span class="num sheet-count">{footer()}</span>
         <Show when={d()?.truncated}><span class="pv-code-trunc">Showing the first {fmtCount(rows().length)}</span></Show>
       </div>

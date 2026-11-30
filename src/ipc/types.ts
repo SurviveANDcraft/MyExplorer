@@ -168,10 +168,8 @@ export interface Commands {
   video_control(a: { id: number; cmd: VideoCmd; value?: number }): void;
   video_close(a: { id: number }): void;
   video_info(a: { id: number }): Record<string, string>;
-  /** Colours are COLORREF (0x00BBGGRR). Readiness arrives as 'office-state'. */
-  office_open(a: { path: string; bg: number; fg: number }): { id: number; hwnd: number };
-  office_place(a: { id: number; x: number; y: number; w: number; h: number; visible: boolean }): void;
-  office_close(a: { id: number }): void;
+  /** Word / PowerPoint document → path of a cached PDF of it (Office converts it on first view). */
+  office_pdf(a: { path: string }): string;
   /** Recursive total of everything inside a folder. null = superseded by a newer request. */
   dir_size(a: { path: string }): DirSize | null;
   /** Abort the in-flight dir_size, if any. */
@@ -282,8 +280,6 @@ export interface Events {
   'archive:progress': ArchiveProgress;
   'video-state': VideoState;
   'surface-click': { hwnd: number; double: boolean };
-  'surface-key': { hwnd: number; key: string };
-  'office-state': { id: number; ready: boolean; error: string | null };
   'disk:changed': number;                         // index contents or folder sizes changed            // another launch (e.g. a folder double-clicked on the desktop) was forwarded here
 }
 
