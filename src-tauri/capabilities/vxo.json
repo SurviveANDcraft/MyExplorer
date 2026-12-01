@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "vxo",
+  "description": "Video editor: the editing layer laid over the video",
+  "windows": ["vxo"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:webview:default"
+  ]
+}

@@ -10,7 +10,9 @@ import { openMenu, setQuickLook, toast } from '../../../state/ui';
 import { closeVideoEditor, editorPath, isEditableVideo, openVideoEditor } from './index';
 import { createEditor, Editor, Tool } from './editor';
 import { AnnKind, ASPECTS, fmtTime } from './model';
-import { COLORS, measureText } from './render';
+import { Inspector } from './Inspector';
+import { saveFrame } from './exportfx';
+import type { DropFn } from './layerlink';
 import { Stage } from './Stage';
 import { Start } from './Start';
 import { Timeline, TimelineApi } from './Timeline';
@@ -33,6 +35,13 @@ function guarded(then: () => void) {
 
 export default function VideoEditor() {
   const [dropping, setDropping] = createSignal(false);
+  const onDrop: DropFn = (type, paths) => {
+    const video = paths.find(isEditableVideo);
+    if (type === 'enter' || type === 'over') setDropping(!!video);
+    else setDropping(false);
+    if (type === 'drop' && video) guarded(() => openVideoEditor(video));
+    else if (type === 'drop' && paths.length) toast({ kind: 'info', text: "That's not a video the editor can open." });
+  };
   // The explorer underneath must not react to keys while the editor is open (Delete would
   // delete files there); only closing the window still works.
   const guardKeys = (e: KeyboardEvent) => {
@@ -44,14 +53,7 @@ export default function VideoEditor() {
     keyCapture.active = true;
     document.documentElement.classList.add('vx-open');
     setQuickLook(false);
-    setDropOverride((type, paths) => {
-      const video = paths.find(isEditableVideo);
-      if (type === 'enter' || type === 'over') setDropping(!!video);
-      else setDropping(false);
-      if (type === 'drop' && video) guarded(() => openVideoEditor(video));
-      else if (type === 'drop' && paths.length) toast({ kind: 'info', text: "That's not a video the editor can open." });
-      return true;
-    });
+    setDropOverride((type, paths) => { onDrop(type, paths); return true; });
   });
   onCleanup(() => {
     window.removeEventListener('keydown', guardKeys, true);
@@ -65,7 +67,7 @@ export default function VideoEditor() {
   return (
     <div class="vx-root" role="application" aria-label="Video editor">
       <Show when={editorPath()} keyed fallback={<StartFrame close={close} dropping={dropping()} />}>
-        {(path) => <EditorView path={path} close={close} dropping={dropping()} />}
+        {(path) => <EditorView path={path} close={close} dropping={dropping()} onDrop={onDrop} />}
       </Show>
       <Show when={confirmLeave()}>
         {(resolve) => <Confirm onResolve={resolve()} />}
@@ -137,7 +139,7 @@ const outsideEditor = (e: KeyboardEvent) => {
 };
 
 // ── Editor ───────────────────────────────────────────────────────────────────
-function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
+function EditorView(p: { path: string; close: () => void; dropping: boolean; onDrop: DropFn }) {
   const ed = createEditor(p.path);
   let tl: TimelineApi | undefined;
   const [exporting, setExporting] = createSignal(false);
@@ -179,8 +181,14 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
     else if (ctrl && (lk === 'y' || (lk === 'z' && e.shiftKey))) redo();
     else if (ctrl && lk === 'e') openExport();
     else if (ctrl && lk === 's') openExport();
+    else if (ctrl && lk === 'd' && ed.selAnn()) ed.duplicate();
     else if (ctrl) handled = false;
     else if (k === ' ' || lk === 'k') ed.togglePlay();
+    else if (k.startsWith('Arrow') && ed.selAnn() && ed.tool() === 'annotate') {
+      // Nudge: one screen pixel (ten with Shift), in picture px.
+      const n = (e.shiftKey ? 10 : 1) * Math.max(1, ed.view().w / Math.max(1, (document.querySelector('.vx-stage') as HTMLElement | null)?.clientWidth ?? ed.view().w));
+      ed.nudge(k === 'ArrowLeft' ? -n : k === 'ArrowRight' ? n : 0, k === 'ArrowUp' ? -n : k === 'ArrowDown' ? n : 0);
+    }
     else if (k === 'ArrowLeft') ed.step(e.shiftKey ? -Math.round(ed.fps()) : -1);
     else if (k === 'ArrowRight') ed.step(e.shiftKey ? Math.round(ed.fps()) : 1);
     else if (k === ',' ) ed.step(-1);
@@ -235,6 +243,31 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
   };
   const time = () => fmtTime(outPos(), true, ed.dur() >= 3600);
   const outTime = () => fmtTime(ed.outLength(), true, ed.outLength() >= 3600);
+  // Volume and its fades, by the position in the edited video.
+  let lastVol = -1;
+  createEffect(() => {
+    if (!ed.ready()) return;
+    const d = ed.doc();
+    const t = outPos(), total = ed.outLength();
+    let g = d.volume ?? 1;
+    if ((d.afadeIn ?? 0) > 0) g *= Math.min(1, Math.max(0, t / d.afadeIn!));
+    if ((d.afadeOut ?? 0) > 0) g *= Math.min(1, Math.max(0, (total - t) / d.afadeOut!));
+    const v = Math.round(g * 1000) / 10;
+    if (v !== lastVol) { lastVol = v; ed.player.ctl('volume', v); }
+  });
+  const [panel, setPanel] = createSignal((() => { try { return localStorage.getItem('vx.panel') !== '0'; } catch { return true; } })());
+  const togglePanel = () => { const v = !panel(); setPanel(v); try { localStorage.setItem('vx.panel', v ? '1' : '0'); } catch { /* ignore */ } };
+  const doSaveFrame = async () => {
+    if (!ed.ready()) return;
+    if (ed.playing()) ed.player.ctl('pause');
+    try {
+      const path = await saveFrame(ed);
+      revealPath(path);
+      toast({ kind: 'success', text: `Saved ${baseName(path)}`, action: { label: 'Edit in Image editor', run: () => { import('../../../tools/actions').then((m) => m.openTool('image', { path })).catch(() => {}); } } });
+    } catch (e) {
+      toast({ kind: 'error', text: (e as { message?: string }).message ?? "Couldn't save the frame" });
+    }
+  };
   const trimmed = () => ed.doc().segs.length !== 1 || ed.doc().segs[0].a > 1e-6 || Math.abs(ed.doc().segs[0].b - ed.dur()) > 1e-3;
 
   return (
@@ -243,13 +276,17 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
         <div class="vx-top-actions">
           <button class="vx-icon-btn" disabled={!ed.hist.canUndo()} onClick={undo} data-tip="Undo  (Ctrl+Z)" aria-label="Undo"><VxIcon name="undo" size={16} /></button>
           <button class="vx-icon-btn" disabled={!ed.hist.canRedo()} onClick={redo} data-tip="Redo  (Ctrl+Y)" aria-label="Redo"><VxIcon name="redo" size={16} /></button>
+          <button class="vx-icon-btn" classList={{ on: panel() }} onClick={togglePanel} data-tip={panel() ? 'Hide properties' : 'Show properties'} aria-label="Properties" aria-pressed={panel()}><VxIcon name="panel" size={16} /></button>
           <button class="btn btn-text vx-primary" disabled={!ed.ready()} onClick={openExport} data-tip="Export a new file next to the original  (Ctrl+E)">
             <VxIcon name="export" size={15} />Export
           </button>
         </div>
       </TopBar>
       <div class="vx-main">
-        <Stage ed={ed} covered={exporting() || !!confirmLeave()} dropping={p.dropping} />
+        <Stage ed={ed} covered={exporting() || !!confirmLeave()} dropping={p.dropping} onDrop={p.onDrop} />
+        <Show when={panel() && ed.ready()}>
+          <Inspector ed={ed} onSaveFrame={doSaveFrame} />
+        </Show>
       </div>
       <div class="vx-dock" classList={{ 'is-loading': !ed.ready() }}>
         <div class="vx-bar">
@@ -348,16 +385,8 @@ function ToolOptions(p: { ed: Editor; tl: () => TimelineApi | undefined }) {
           <AnnKindBtn ed={ed} k="arrow" icon="arrow" label="Arrow" keyHint="Shift+W" />
           <AnnKindBtn ed={ed} k="rect" icon="rect" label="Box" keyHint="Shift+R" />
           <AnnKindBtn ed={ed} k="blur" icon="blur" label="Blur" keyHint="Shift+B" />
-          <span class="vx-opt-sep" />
-          <StylePicker ed={ed} />
           <span class="flex" />
-          <Show when={ed.selAnn()?.kind === 'text'}>
-            <TextField ed={ed} />
-          </Show>
-          <Show when={ed.selAnn()} fallback={<span class="vx-opt-hint">{ed.placing() ? 'Click or drag on the video' : 'Pick a shape, then draw on the video'}</span>}>
-            <span class="vx-opt-hint num">Shows {fmtTime(ed.selAnn()!.start)} – {fmtTime(ed.selAnn()!.end)}</span>
-            <button class="vx-opt" onClick={() => ed.deleteSel()} data-tip="Delete  (Delete)"><VxIcon name="trash" size={15} />Delete</button>
-          </Show>
+          <span class="vx-opt-hint">{ed.placing() ? (ed.placing() === 'text' ? 'Click on the video and type' : 'Drag on the video · Shift keeps proportions') : ed.selAnn() ? 'Drag to move · arrows nudge · Ctrl+D duplicates · double-click a text to edit' : 'Pick a shape, then draw on the video'}</span>
         </Match>
       </Switch>
     </div>
@@ -370,50 +399,6 @@ function AnnKindBtn(p: { ed: Editor; k: AnnKind; icon: VxIconName; label: string
       data-tip={`${p.label}  (${p.keyHint})`} aria-pressed={p.ed.placing() === p.k}>
       <VxIcon name={p.icon} size={15} />{p.label}
     </button>
-  );
-}
-
-/** Colour and size: applies to the selected annotation, and to new ones. */
-function StylePicker(p: { ed: Editor }) {
-  const ed = p.ed;
-  const target = () => ed.selAnn();
-  const color = () => target()?.color ?? ed.style().color;
-  const isBlur = () => target()?.kind === 'blur' || (!target() && ed.placing() === 'blur');
-  const setColor = (c: string) => {
-    ed.setStyle({ ...ed.style(), color: c });
-    const a = target();
-    if (a && a.kind !== 'blur') ed.patchAnn(a.id, { color: c });
-  };
-  const kind = () => target()?.kind ?? ed.placing() ?? 'arrow';
-  const sizes = () => {
-    const base = ed.defaultSize(kind());
-    return [{ l: 'S', v: Math.max(1, Math.round(base * 0.6)) }, { l: 'M', v: base }, { l: 'L', v: Math.round(base * 1.6) }];
-  };
-  const curSize = () => target()?.size ?? (ed.style().size || ed.defaultSize(kind()));
-  const setSize = (v: number) => {
-    ed.setStyle({ ...ed.style(), size: v });
-    const a = target();
-    if (!a || a.kind === 'blur') return;
-    if (a.kind === 'text') {
-      const m = measureText(a.text, v);
-      ed.patchAnn(a.id, { size: v, w: m.w, h: m.h });
-    } else ed.patchAnn(a.id, { size: v });
-  };
-  createEffect(on(() => ed.selAnn()?.id, () => { const a = ed.selAnn(); if (a && a.kind !== 'blur') ed.setStyle({ color: a.color, size: 0 }); }));
-  return (
-    <Show when={!isBlur()} fallback={<span class="vx-opt-hint">Blur hides what's under it in the exported video</span>}>
-      <div class="vx-swatches" role="radiogroup" aria-label="Colour">
-        <For each={COLORS}>{(c) => (
-          <button class="vx-swatch" classList={{ on: color().toLowerCase() === c.toLowerCase() }} style={{ '--c': c }} role="radio"
-            aria-checked={color().toLowerCase() === c.toLowerCase()} aria-label={c} onClick={() => setColor(c)} />
-        )}</For>
-      </div>
-      <div class="seg vx-sizes" aria-label="Size">
-        <For each={sizes()}>{(s) => (
-          <button classList={{ on: Math.abs(curSize() - s.v) <= Math.max(1, s.v * 0.12) }} onClick={() => setSize(s.v)} data-tip={kind() === 'text' ? 'Text size' : 'Line width'}>{s.l}</button>
-        )}</For>
-      </div>
-    </Show>
   );
 }
 
@@ -440,33 +425,5 @@ function Confirm(p: { onResolve: (discard: boolean) => void }) {
         </div>
       </div>
     </div>
-  );
-}
-
-/** The selected text annotation's text. Focused right after placing one (or on double-click). */
-function TextField(p: { ed: Editor }) {
-  const ed = p.ed;
-  let input!: HTMLInputElement;
-  const a = () => ed.selAnn();
-  createEffect(on(ed.editingText, (id) => { if (id != null && id === a()?.id) queueMicrotask(() => { input?.focus(); input?.select(); }); }));
-  let began = false;
-  const onInput = () => {
-    const cur = a();
-    if (!cur) return;
-    if (!began) { ed.hist.begin(); began = true; }
-    const m = measureText(input.value, cur.size);
-    ed.patchAnn(cur.id, { text: input.value, w: m.w, h: m.h }, true);
-  };
-  const done = () => {
-    if (began) { ed.hist.end(); began = false; }
-    const cur = a();
-    if (cur && !cur.text.trim()) ed.deleteSel();
-    ed.setEditingText(null);
-  };
-  onCleanup(() => { if (began) ed.hist.end(); });
-  return (
-    <input ref={input} class="vx-text-field" type="text" value={a()?.text ?? ''} placeholder="Type the text" aria-label="Text" spellcheck={false}
-      onInput={onInput} onBlur={done}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); input.blur(); } }} />
   );
 }

@@ -59,7 +59,9 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
     const ev: string[] = [];
     const ex = extra();
     const white = '&HFFFFFF&', black = '&H000000&';
-    if (ed.tool() === 'crop') {
+    // Crop frame and selection are drawn by the editing layer (layer/Layer.tsx); these stay as
+    // the fallback for when no layer window could be made.
+    if (ed.tool() === 'crop' && !ed.layerOk()) {
       const c: Rect = ed.doc().crop ?? { x: 0, y: 0, w: ed.W(), h: ed.H() };
       const x = X(c.x), y = Y(c.y), w = c.w * k, h = c.h * k;
       const f = g.fit;
@@ -87,7 +89,7 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
         const cx = x + w / 2, by = y + h - 10 * d;
         ev.push(shape(rectPath(cx - pw / 2, by - ph, pw, ph), black, 0.55), label(cx, by - 4 * d, txt, px));
       }
-    } else if (ed.tool() === 'annotate') {
+    } else if (ed.tool() === 'annotate' && !ed.layerOk()) {
       const t = ed.pos();
       const sel = ed.selAnn();
       for (const a of ed.doc().anns) {
@@ -126,6 +128,8 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
     const g = geom();
     const { k, X, Y } = map();
     const always = ed.tool() === 'annotate' ? ed.selAnn()?.id : undefined;
+    // Moving one: the layer draws it meanwhile, mpv only needs the result.
+    if (ed.layerDrag()) return;
     const items: { slot: number; x: number; y: number; w: number; h: number; start: number; end: number; always: boolean; off: number; keep: boolean }[] = [];
     const chunks: Uint8Array[] = [];
     let off = 0;
@@ -173,7 +177,7 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
   };
   createEffect(() => {
     // Track everything the bitmaps depend on.
-    ed.doc().anns; ed.view(); geom(); ed.tool(); ed.selAnn(); ed.player.id(); ed.ready();
+    ed.doc().anns; ed.view(); geom(); ed.tool(); ed.selAnn(); ed.player.id(); ed.ready(); ed.layerDrag();
     if (!ed.ready()) return;
     if (!queued) queued = requestAnimationFrame(send);
   });
@@ -243,6 +247,7 @@ export function useOccluders(ed: Editor, stage: () => HTMLElement | undefined) {
     if (key === last) return;
     last = key;
     ed.player.clip(holes);
+    if (ed.layerOk()) rawInvoke('vedit_ovl_clip', { holes }).catch(() => {});
   };
   const queue = () => { if (!raf) raf = requestAnimationFrame(update); };
   onMount(() => {

@@ -1,0 +1,85 @@
+/* Video editor: properties panel on the right, and the hidden field text is typed into. */
+.vxi {
+  flex: none; width: 268px; margin: -12px -16px -12px 14px; overflow-y: auto; overflow-x: hidden;
+  background: var(--vx-dock); border-left: 1px solid var(--line); padding: 4px 0 16px; user-select: none;
+  scrollbar-width: thin;
+}
+.vxi-head { display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 8px 0 16px; }
+.vxi-title { font-weight: 600; font-size: var(--fs-md, 14px); }
+.vxi-sec { border-top: 1px solid var(--line); }
+.vxi-sec-head { display: flex; align-items: center; height: 36px; padding: 0 10px 0 8px; }
+.vxi-sec-toggle { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: var(--r-row); font-weight: 600; font-size: var(--fs-sm); color: var(--text-2); }
+.vxi-sec-toggle:hover { background: var(--hover); color: var(--text); }
+.vxi-chev { transform: rotate(90deg); transition: transform calc(150ms * var(--speed)) var(--ease-out, ease); }
+.vxi-sec.closed .vxi-chev { transform: none; }
+.vxi-sec-acts { margin-left: auto; display: flex; gap: 4px; }
+.vxi-sec-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 16px 14px; }
+.vxi-label { color: var(--text-2); font-size: var(--fs-sm); }
+.vxi-val { color: var(--text); font-size: var(--fs-sm); }
+.vxi-hint { color: var(--text-3); font-size: var(--fs-xs, 11px); margin-top: -6px; }
+.vxi-row { display: flex; align-items: center; gap: 8px; min-height: 24px; }
+.vxi-row-ctl { margin-left: auto; display: flex; align-items: center; }
+.vxi-seg { display: flex; width: 100%; }
+.vxi-row .vxi-seg { width: auto; }
+.vxi-seg button { flex: 1 1 0; height: 26px; padding: 0 8px; font-size: var(--fs-sm); white-space: nowrap; }
+
+/* Slider */
+.vxi-slider { display: flex; flex-direction: column; gap: 3px; }
+.vxi-slider-top { display: flex; justify-content: space-between; align-items: baseline; }
+.vxi-slider .vxi-val { color: var(--text-3); transition: color var(--t-press) var(--ease-in); }
+.vxi-slider.changed .vxi-val { color: var(--text); }
+.vxi-slider input[type="range"] {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer;
+}
+.vxi-slider input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(to right, var(--control-line) var(--a), var(--accent) var(--a), var(--accent) var(--b), var(--control-line) var(--b));
+}
+.vxi-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2), 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform var(--t-press) var(--ease-in);
+}
+.vxi-slider input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.15); }
+.vxi-slider input[type="range"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
+
+/* Colours */
+.vxi-colors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vxi-sw {
+  width: 20px; height: 20px; border-radius: 50%; background: var(--c); flex: none;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18); transition: transform var(--t-press) var(--ease-in), box-shadow var(--t-press) var(--ease-in);
+}
+.vxi-sw:hover { transform: scale(1.12); }
+.vxi-sw.on { box-shadow: 0 0 0 2px var(--vx-dock), 0 0 0 3.5px var(--accent); }
+.vxi-sw-none { background: linear-gradient(135deg, transparent 45%, #ff3b30 45%, #ff3b30 55%, transparent 55%), var(--control); }
+.vxi-sw-custom { background: conic-gradient(#ff3b30, #ffd60a, #34c759, #0a84ff, #bf5af2, #ff3b30); position: relative; }
+.vxi-sw-custom::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: var(--c); }
+.vxi-picker { position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; }
+
+/* Looks */
+.vxi-looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vxi-look {
+  height: 30px; border-radius: var(--r-row); font-size: var(--fs-sm); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line);
+  transition: background-color var(--t-press) var(--ease-in), box-shadow var(--t-press) var(--ease-in);
+}
+.vxi-look:hover { background: var(--hover); }
+.vxi-look.on { box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent); font-weight: 600; }
+.vxi-chip { height: 24px; padding: 0 9px; border-radius: 12px; font-size: var(--fs-xs, 11px); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); color: var(--text-2); }
+.vxi-chip:hover { color: var(--text); }
+.vxi-chip.on { background: var(--accent); color: var(--on-accent, #fff); box-shadow: none; }
+
+/* Timing / numbers */
+.vxi-times { display: flex; align-items: center; gap: 4px; }
+.vxi-time { height: 26px; padding: 0 7px; border-radius: var(--r-row); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); font-size: var(--fs-sm); }
+.vxi-time:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.vxi-dash { color: var(--text-3); }
+.vxi-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.vxi-num { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 9px; border-radius: var(--r-row); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); }
+.vxi-num span { color: var(--text-3); font-size: var(--fs-sm); width: 10px; }
+.vxi-num input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); user-select: text; }
+.vxi-num input::-webkit-inner-spin-button { opacity: 0.5; }
+.vxi-num:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.vxi-btns { display: flex; gap: 6px; }
+.vxi-btns .vx-opt { background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); }
+
+/* Typing into a text on the video: the field is off screen, the layer draws the text. */
+.vx-text-proxy { position: fixed; left: -1000px; top: 0; width: 200px; height: 40px; opacity: 0; pointer-events: none; resize: none; }
