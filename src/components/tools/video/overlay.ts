@@ -93,11 +93,11 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
       const t = ed.pos();
       const sel = ed.selAnn();
       for (const a of ed.doc().anns) {
-        if (a.kind !== 'blur' || !(ed.visibleAt(a, t) || sel?.id === a.id)) continue;
+        if (a.kind !== 'blur' || !(ed.visibleAt(a, t) || (sel?.id === a.id && !ed.playing()))) continue;
         const x = X(Math.min(a.x, a.x + a.w)), y = Y(Math.min(a.y, a.y + a.h));
         ev.push(frame(x, y, Math.abs(a.w) * k, Math.abs(a.h) * k, Math.max(1, d), white, 0.7));
       }
-      if (sel) {
+      if (sel && (ed.visibleAt(sel, t) || !ed.playing())) {
         const grip = (cx: number, cy: number) => [shape(circlePath(cx, cy, 6.5 * d), accent(), 1), shape(circlePath(cx, cy, 5 * d), white, 1)];
         if (sel.kind === 'arrow') {
           ev.push(...grip(X(sel.x), Y(sel.y)), ...grip(X(sel.x + sel.w), Y(sel.y + sel.h)));
@@ -127,10 +127,9 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
     if (id == null || !IS_TAURI) return;
     const g = geom();
     const { k, X, Y } = map();
-    const always = ed.tool() === 'annotate' ? ed.selAnn()?.id : undefined;
     // Moving one: the layer draws it meanwhile, mpv only needs the result.
     if (ed.layerDrag()) return;
-    const items: { slot: number; x: number; y: number; w: number; h: number; start: number; end: number; always: boolean; off: number; keep: boolean }[] = [];
+    const items: { slot: number; x: number; y: number; w: number; h: number; start: number; end: number; off: number; keep: boolean }[] = [];
     const chunks: Uint8Array[] = [];
     let off = 0;
     const used = new Set<number>();
@@ -157,7 +156,7 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
       const { id: _i, x: _x, y: _y, start: _s, end: _e, ...look } = a;
       const key = JSON.stringify([look, k, w, h, clipped ? [ux - x0, uy - y0] : 0]);
       const keep = keys.get(slot) === key;
-      const item = { slot, x: x0, y: y0, w, h, start: a.start, end: a.end, always: a.id === always, off, keep };
+      const item = { slot, x: x0, y: y0, w, h, start: a.start, end: a.end, off, keep };
       if (!keep) {
         const c = new OffscreenCanvas(w, h);
         const ctx = c.getContext('2d')!;

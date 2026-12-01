@@ -407,6 +407,8 @@ export interface Commands {
   vedit_get(a: { id: number; name: 'video-params/colormatrix' | 'video-params/colorlevels' }): string | null;
   /** Saves the edited frame at source time t as <name>.png next to the video; returns its path. */
   vedit_frame(a: { spec: VideoExportSpec; t: number; name: string }): string;
+  /** The editor's sound: linked (clips null) or detached clips (source [a, b) at timeline second o, gain vol), channels, balance. */
+  vedit_audio(a: { id: number; src: string; clips: { a: number; b: number; o: number; vol: number }[] | null; total: number; channels: string; balance: number }): void;
 }
 /** Result of `image_save`. undo: token for image_undo_replace (replace only). */
 export interface ImageSaved { path: string; undo: number | null }
@@ -431,6 +433,8 @@ export interface Events {
   'vedit:thumb': { req: number; i: number; path: string };
   'vedit:thumbs-done': { req: number; ms: number };
   'vedit:progress': { job: number; frac: number; eta: number; phase: 'encoding' | 'finishing' };
+  /** Detached sound being prepared (ready false) or playing; error if it can't be. */
+  'vedit:audio': { id: number; ready: boolean; error: string | null };
   /** Mouse over the editor's video window, physical px relative to it. */
   'vedit:pointer': { id: number; k: 'down' | 'up' | 'move' | 'leave' | 'wheel'; x: number; y: number; b: number; n: number; shift: boolean; ctrl: boolean; alt: boolean; d: number };
 }
@@ -524,10 +528,13 @@ export interface VideoExportSpec {
   audioBitrate?: number;
   fx?: { grade: VideoGrade; vignette: number; sharpen: number; colormatrix?: string | null; colorlevels?: string | null };
   volume?: number | null; afadeIn?: number; afadeOut?: number;
+  /** Detached sound (timeline seconds, before speed); missing = the picture's own sound. */
+  audioClips?: { a: number; b: number; o: number; vol: number }[] | null;
+  channels?: string; balance?: number;
 }
 export interface VideoGrade { exposure: number; contrast: number; saturation: number; vibrance: number; temperature: number; tint: number; highlights: number; shadows: number }
 export interface VideoFxSpec {
   grade: VideoGrade; vignette: number; sharpen: number;
   view: [number, number, number, number]; rot: number; sw: number; sh: number; cx: number; cy: number;
-  boxes: { start: number; end: number; always: boolean; v: number[] }[];
+  boxes: { start: number; end: number; v: number[] }[];
 }

@@ -29,7 +29,7 @@ pub fn ffmpeg_path() -> Option<PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
-fn ffmpeg() -> AppResult<Command> {
+pub(super) fn ffmpeg() -> AppResult<Command> {
     let p = ffmpeg_path().ok_or_else(|| AppError::unsupported("The export engine (ffmpeg.exe) is missing. Reinstall MyExplorer."))?;
     let mut c = Command::new(p);
     c.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
@@ -47,7 +47,7 @@ fn spawn(c: &mut Command) -> std::io::Result<Child> {
 }
 
 /// `Command::output`, with the process in the job.
-fn output(c: &mut Command) -> std::io::Result<std::process::Output> {
+pub(super) fn output(c: &mut Command) -> std::io::Result<std::process::Output> {
     spawn(c)?.wait_with_output()
 }
 
@@ -292,11 +292,94 @@ pub struct Spec {
     pub afade_in: f64,
     #[serde(default)]
     pub afade_out: f64,
+    /// Detached sound: audio clips mixed from the source (None = the picture's own sound).
+    #[serde(default)]
+    pub audio_clips: Option<Vec<super::audio::MixClip>>,
+    /// Channel mapping (stereo | mono | left | right | swap) and balance -1..1 (see audio::pan).
+    #[serde(default)]
+    pub channels: Option<String>,
+    #[serde(default)]
+    pub balance: f64,
 }
 
 impl Spec {
     fn is_gif(&self) -> bool {
         self.format.as_deref() == Some("gif")
+    }
+    fn has_audio(&self) -> bool {
+        self.audio && !self.mute
+    }
+    fn pan(&self) -> Option<String> {
+        super::audio::pan(self.channels.as_deref().unwrap_or("stereo"), self.balance)
+    }
+    /// Timeline length before speed.
+    fn timeline(&self) -> f64 {
+        self.segments.iter().map(|[a, b]| b - a).sum()
+    }
+    /// The sound is made anew rather than copied from the original.
+    fn audio_changed(&self) -> bool {
+        self.has_audio()
+            && (self.audio_clips.is_some()
+                || self.pan().is_some()
+                || self.volume.is_some_and(|v| (v - 1.0).abs() > 1e-3)
+                || self.afade_in > 0.0
+                || self.afade_out > 0.0)
+    }
+    /// Input index of the mixed sound (after the segments, overlay PNGs and masks), if detached.
+    fn mix_input(&self) -> Option<usize> {
+        self.audio_clips.as_ref().filter(|_| self.has_audio() && !self.is_gif())?;
+        Some(self.segments.len() + self.overlays.len() + self.blurs.iter().filter(|b| b.masked()).count())
+    }
+}
+
+/// Audio filters after the sound is assembled (in timeline time): channels, speed, gain, fades.
+fn audio_chain(s: &Spec) -> String {
+    let mut a: Vec<String> = Vec::new();
+    if let Some(p) = s.pan() {
+        a.push(p);
+    }
+    let mut sp = s.speed;
+    while sp > 2.0 {
+        a.push("atempo=2.0".into());
+        sp /= 2.0;
+    }
+    while sp < 0.5 {
+        a.push("atempo=0.5".into());
+        sp /= 0.5;
+    }
+    if (sp - 1.0).abs() > 1e-6 {
+        a.push(format!("atempo={sp:.6}"));
+    }
+    if let Some(v) = s.volume.filter(|v| (v - 1.0).abs() > 1e-3) {
+        a.push(format!("volume={:.4}", v.max(0.0)));
+    }
+    let total = s.timeline() / s.speed.max(0.01);
+    if s.afade_in > 0.0 {
+        a.push(format!("afade=t=in:st=0:d={:.4}", s.afade_in.min(total)));
+    }
+    if s.afade_out > 0.0 {
+        a.push(format!("afade=t=out:st={:.4}:d={:.4}", (total - s.afade_out).max(0.0), s.afade_out.min(total)));
+    }
+    if a.is_empty() { "anull".into() } else { a.join(",") }
+}
+
+/// The detached sound's mix as an input (a WAV in `work`), sample-exact like the preview's.
+fn add_mix_input(c: &mut Command, s: &Spec, work: &Path, dead: &dyn Fn() -> bool) -> AppResult<()> {
+    let Some(clips) = s.audio_clips.as_ref().filter(|_| s.mix_input().is_some()) else { return Ok(()) };
+    let pcm = super::audio::pcm(&s.src)?;
+    let f = work.join("mix.wav");
+    super::audio::Mix::new(pcm, clips, s.timeline()).write_wav(&f, dead)?;
+    c.arg("-i").arg(&f);
+    Ok(())
+}
+
+/// Audio codec for a lossless copy whose sound is re-made, by container.
+fn copy_audio_codec(ext: &str) -> Option<&'static str> {
+    match ext {
+        "mp4" | "m4v" | "mov" | "mkv" | "ts" | "mts" | "m2ts" => Some("aac"),
+        "webm" => Some("libopus"),
+        "avi" => Some("libmp3lame"),
+        _ => None,
     }
 }
 
@@ -441,28 +524,34 @@ fn even(v: i64) -> i64 {
 /// Video filter graph for a re-encode. Inputs: one per segment, then the overlay PNGs.
 fn graph(s: &Spec, enc: &str) -> (String, bool) {
     let n = s.segments.len();
-    let audio = s.audio && !s.mute;
+    let audio = s.has_audio();
+    // Detached: the sound is the mix input, not the segments' own.
+    let mix = s.mix_input();
+    let seg_audio = audio && mix.is_none();
     let mut g = String::new();
     for i in 0..n {
         g += &format!("[{i}:v:0]setpts=PTS-STARTPTS[v{i}];");
-        if audio {
+        if seg_audio {
             g += &format!("[{i}:a:0]asetpts=PTS-STARTPTS[a{i}];");
         }
     }
     if n > 1 {
         for i in 0..n {
             g += &format!("[v{i}]");
-            if audio {
+            if seg_audio {
                 g += &format!("[a{i}]");
             }
         }
-        g += &format!("concat=n={n}:v=1:a={}[vc]", if audio { 1 } else { 0 });
-        g += if audio { "[ac];" } else { ";" };
+        g += &format!("concat=n={n}:v=1:a={}[vc]", if seg_audio { 1 } else { 0 });
+        g += if seg_audio { "[ac];" } else { ";" };
     } else {
         g += "[v0]null[vc];";
-        if audio {
+        if seg_audio {
             g += "[a0]anull[ac];";
         }
+    }
+    if let (true, Some(m)) = (audio, mix) {
+        g += &format!("[{m}:a:0]anull[ac];");
     }
     let mut chain: Vec<String> = Vec::new();
     match s.rotate.rem_euclid(360) {
@@ -608,30 +697,7 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
     };
     g += &format!("[{cur}]{conv}format={pix}[vout]");
     if audio {
-        let mut a: Vec<String> = Vec::new();
-        let mut sp = s.speed;
-        while sp > 2.0 {
-            a.push("atempo=2.0".into());
-            sp /= 2.0;
-        }
-        while sp < 0.5 {
-            a.push("atempo=0.5".into());
-            sp /= 0.5;
-        }
-        if (sp - 1.0).abs() > 1e-6 {
-            a.push(format!("atempo={sp:.6}"));
-        }
-        if let Some(v) = s.volume.filter(|v| (v - 1.0).abs() > 1e-3) {
-            a.push(format!("volume={:.4}", v.max(0.0)));
-        }
-        let total = s.segments.iter().map(|[a, b]| b - a).sum::<f64>() / s.speed.max(0.01);
-        if s.afade_in > 0.0 {
-            a.push(format!("afade=t=in:st=0:d={:.4}", s.afade_in.min(total)));
-        }
-        if s.afade_out > 0.0 {
-            a.push(format!("afade=t=out:st={:.4}:d={:.4}", (total - s.afade_out).max(0.0), s.afade_out.min(total)));
-        }
-        g += &format!(";[ac]{}[aout]", if a.is_empty() { "anull".to_string() } else { a.join(",") });
+        g += &format!(";[ac]{}[aout]", audio_chain(s));
     }
     (g, audio)
 }
@@ -798,6 +864,20 @@ fn export_once(s: Spec) -> AppResult<String> {
     // gain or lose a frame.
     let q = 0.25 / fps;
     if s.lossless {
+        // Sound changes (detached, channels, gain, fades) don't stop a lossless picture: only the
+        // sound is encoded, in a codec the container takes.
+        let remake = if s.audio_changed() {
+            match copy_audio_codec(ext) {
+                Some(c) => Some(c),
+                None => {
+                    cleanup(false);
+                    return Err(AppError::unsupported("This container can't take re-made sound: export as MP4"));
+                }
+            }
+        } else {
+            None
+        };
+        let copy_audio = s.has_audio() && remake.is_none();
         // Starts are keyframe times (seek to them exactly: aiming past one would hide it behind
         // the edit list). A stream copy stops at a decode time, and B-frames are stored out of
         // order, so an end on a keyframe stops at that keyframe's decode time: everything shown
@@ -834,7 +914,7 @@ fn export_once(s: Spec) -> AppResult<String> {
                 pc.args(["-y", "-loglevel", "error"]);
                 part(&mut pc, *a, *end);
                 pc.args(["-map", "0:v:0"]);
-                if s.audio && !s.mute {
+                if copy_audio {
                     pc.args(["-map", "0:a?"]);
                 }
                 let log = work.join(format!("p{i}.log"));
@@ -876,12 +956,41 @@ fn export_once(s: Spec) -> AppResult<String> {
             // The original's tags (creation date…) come from the original.
             c.arg("-i").arg(&s.src);
         }
-        c.args(["-map", "0:v:0"]);
-        if s.audio && !s.mute {
-            c.args(["-map", "0:a?"]);
+        if let Some(codec) = remake {
+            // The picture is copied; the sound is made anew from the original (linked: the same
+            // cuts, sample-exact) or from the mix (detached), then encoded.
+            let base = if s.segments.len() == 1 { 1 } else { 2 };
+            let mut g = String::new();
+            if s.audio_clips.is_some() {
+                if let Err(e) = add_mix_input(&mut c, &s, &work, &dead) {
+                    cleanup(true);
+                    return Err(e);
+                }
+                g += &format!("[{base}:a:0]anull[ac];");
+            } else {
+                let n = s.segments.len();
+                for (i, [a, b]) in s.segments.iter().enumerate() {
+                    if *a > 0.0 {
+                        c.args(["-ss", &format!("{a:.6}")]);
+                    }
+                    c.args(["-to", &format!("{b:.6}"), "-i", &s.src]);
+                    g += &format!("[{}:a:0]asetpts=PTS-STARTPTS[a{i}];", base + i);
+                }
+                g += &(0..n).map(|i| format!("[a{i}]")).collect::<String>();
+                g += &format!("concat=n={n}:v=0:a=1[ac];");
+            }
+            g += &format!("[ac]{}[aout]", audio_chain(&s));
+            c.args(["-filter_complex", &g, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", "-c:a", codec]);
+            c.args(["-b:a", &s.audio_bitrate.unwrap_or(192_000).to_string()]);
+        } else {
+            c.args(["-map", "0:v:0"]);
+            if copy_audio {
+                c.args(["-map", "0:a?"]);
+            }
+            c.args(["-c", "copy"]);
         }
         let meta = if s.segments.len() == 1 { "0" } else { "1" };
-        c.args(["-c", "copy", "-map_metadata", meta, "-avoid_negative_ts", "make_zero"]);
+        c.args(["-map_metadata", meta, "-avoid_negative_ts", "make_zero"]);
         if matches!(ext, "mp4" | "m4v" | "mov") {
             c.args(["-movflags", "+faststart"]);
         }
@@ -918,6 +1027,10 @@ fn export_once(s: Spec) -> AppResult<String> {
             c.args(["-to", &format!("{:.6}", b - q), "-i", &s.src]);
         }
         effect_inputs(&mut c, &s, &work, fps, total)?;
+        if let Err(e) = add_mix_input(&mut c, &s, &work, &dead) {
+            cleanup(true);
+            return Err(e);
+        }
         let (g, audio) = graph(&s, &eng.encoder);
         c.args(["-filter_complex", &g, "-map", "[vout]"]);
         if audio {

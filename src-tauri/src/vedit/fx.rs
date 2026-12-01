@@ -333,8 +333,6 @@ pub struct FxSpec {
 pub struct FxBox {
     pub start: f64,
     pub end: f64,
-    /// Shown whatever the time (it's selected).
-    pub always: bool,
     /// See FIELDS.
     pub v: [f64; 11],
 }
@@ -343,6 +341,8 @@ pub struct FxBox {
 struct State {
     spec: FxSpec,
     last: String,
+    /// Source time of the frame the next render shows (see `on_time`), once the player said.
+    t: Option<f64>,
 }
 static STATE: LazyLock<Mutex<HashMap<u32, State>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -370,7 +370,9 @@ fn opts(s: &FxSpec, pos: f64) -> String {
     for (k, v) in ["mxvx", "mxvy", "mxvw", "mxvh"].iter().zip(s.view) {
         kv(k, v);
     }
-    let on: Vec<&FxBox> = s.boxes.iter().filter(|b| b.always || (pos >= b.start - 1e-4 && pos < b.end - 1e-4)).collect();
+    // Only inside its time range, selected or not (a selected box outside it is drawn by the
+    // editing layer as an outline, never as a redaction that isn't in the picture).
+    let on: Vec<&FxBox> = s.boxes.iter().filter(|b| pos >= b.start - 1e-4 && pos < b.end - 1e-4).collect();
     // Only the topmost SLOTS boxes fit; later ones are drawn above earlier ones.
     let on = &on[on.len().saturating_sub(SLOTS)..];
     kv("mxbon", !on.is_empty() as u8 as f64);
@@ -388,7 +390,7 @@ fn opts(s: &FxSpec, pos: f64) -> String {
     o
 }
 
-fn push(id: u32, pos: f64) {
+fn push(id: u32, pos: Option<f64>) {
     // Page updates and playback ticks come from different threads: compute and send in one go, so
     // an older state can never land after a newer one.
     static SEND: Mutex<()> = Mutex::new(());
@@ -396,7 +398,11 @@ fn push(id: u32, pos: f64) {
     let s = {
         let mut st = STATE.lock();
         let Some(e) = st.get_mut(&id) else { return };
-        let s = opts(&e.spec, pos);
+        if let Some(t) = pos {
+            e.t = Some(t);
+        }
+        let Some(t) = e.t else { return };
+        let s = opts(&e.spec, t);
         if s == e.last {
             return;
         }
@@ -413,18 +419,22 @@ pub fn attach(id: u32) -> AppResult<()> {
     super::player::set_prop(id, "glsl-shaders", &p.to_string_lossy())
 }
 
+/// New effect parameters from the page. `pos` (the page's playhead) is only used until the
+/// player has reported a frame: its own time is exact, the page's may be a frame behind.
 pub fn set(id: u32, spec: FxSpec, pos: f64) {
-    if let Some(e) = STATE.lock().get_mut(&id) {
+    let known = if let Some(e) = STATE.lock().get_mut(&id) {
         e.spec = spec;
+        e.t.is_some()
     } else {
         return;
-    }
-    push(id, pos);
+    };
+    push(id, if known { None } else { Some(pos) });
 }
 
-/// Every new playback position: boxes come and go with their time ranges.
-pub fn on_time(id: u32, pos: f64) {
-    push(id, pos);
+/// Every new playback position: boxes come and go with their time ranges. `t` is the source time
+/// of the frame mpv renders next (the player looks one frame ahead while playing, see there).
+pub fn on_time(id: u32, t: f64) {
+    push(id, Some(t));
 }
 
 pub fn detach(id: u32) {

@@ -9,6 +9,7 @@ import type { Editor } from './editor';
 import { Ann, fmtTime, snapFrame } from './model';
 import { annPieces, Clip, moved, Piece, toSource } from './clips';
 import { VxIcon, VxIconName } from './icons';
+import { channelMatrix, drawWave, pyramid, WaveItem } from './wave';
 
 const THUMB_H = 50;
 const LANE_H = 24;
@@ -541,6 +542,111 @@ export function Timeline(p: { ed: Editor; api: (a: TimelineApi) => void }) {
     });
   }
 
+  // ── Sound lane ─────────────────────────────────────────────────────────────
+  // Linked: a slim waveform of the video clips' own sound, following every edit. Detached: the
+  // sound clips, moved, trimmed and split on their own, in rows where they overlap (they mix).
+  const [aExp, setAExp] = createSignal((() => { try { return localStorage.getItem('vx.aexp') === '1'; } catch { return false; } })());
+  const toggleExp = () => { const v = !aExp(); setAExp(v); try { localStorage.setItem('vx.aexp', v ? '1' : '0'); } catch { /* private mode */ } };
+  const stereo = () => (ed.peaks()?.channels ?? 2) > 1;
+  const split = () => aExp() && stereo();
+  const rowH = () => (ed.detached() ? 32 : 24) * (split() ? 1.75 : 1);
+  /** Detached clips in rows: a clip goes down a row only where it overlaps one before it. */
+  const aRows = createMemo(() => {
+    const row = new Map<number, number>();
+    const list = [...(ed.doc().audio ?? [])].sort((x, y) => x.o - y.o || x.id - y.id);
+    const ends: number[] = [];
+    for (const c of list) {
+      let i = ends.findIndex((e) => e <= c.o + 1e-6);
+      if (i < 0) { i = ends.length; ends.push(0); }
+      ends[i] = c.o + (c.b - c.a);
+      row.set(c.id, i);
+    }
+    return { row, count: Math.max(1, ends.length) };
+  });
+  const aIds = createMemo(() => (ed.doc().audio ?? []).map((c) => c.id), undefined, { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) });
+  const laneH = () => (ed.detached() ? aRows().count : 1) * rowH() + 4;
+  const pyr = createMemo(() => { const p = ed.peaks(); return p ? pyramid(p) : null; });
+  const selAId = () => { const s = ed.sel(); return s?.kind === 'aclip' ? s.id : null; };
+  const waveItems = (): WaveItem[] => {
+    const d = ed.doc(), master = d.mute ? 0 : d.volume ?? 1;
+    if (d.audio) return d.audio.map((c) => ({ o: c.o, a: c.a, b: c.b, row: aRows().row.get(c.id) ?? 0, gain: c.mute ? 0 : (c.vol ?? 1) * master, hi: selAId() === c.id }));
+    const sh = shown();
+    return ed.clips().map((c) => ({ o: sh.get(c.id)?.o ?? c.o, a: c.a, b: c.b, row: 0, gain: master }));
+  };
+  let canvas: HTMLCanvasElement | undefined, waveRaf = 0;
+  const [themeVer, setThemeVer] = createSignal(0);
+  onMount(() => {
+    const mo = new MutationObserver(() => setThemeVer((v) => v + 1));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
+    onCleanup(() => mo.disconnect());
+  });
+  const drawLane = () => {
+    waveRaf = 0;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1, w = width(), h = laneH();
+    const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+    const cs = getComputedStyle(canvas);
+    const d = ed.doc();
+    drawWave(canvas.getContext('2d')!, {
+      py: pyr(), items: waveItems(), start: start(), pps: pps(), w, h, dpr, rowH: rowH(), top: 2, split: split(),
+      m: channelMatrix(stereo() ? d.channels ?? 'stereo' : 'stereo', d.balance ?? 0),
+      color: cs.getPropertyValue(ed.detached() ? '--wave' : '--wave-linked').trim() || '#888', hi: cs.getPropertyValue('--wave-hi').trim() || '#fff', line: cs.getPropertyValue('--wave-flat').trim() || '#888',
+    });
+  };
+  // Redrawn only when something it shows changed, at most once per frame.
+  createEffect(() => {
+    if (!ed.hasAudio()) return;
+    waveItems(); pps(); start(); width(); pyr(); split(); laneH(); themeVer(); ed.doc().channels; ed.doc().balance;
+    if (!waveRaf) waveRaf = requestAnimationFrame(drawLane);
+  });
+  onCleanup(() => cancelAnimationFrame(waveRaf));
+
+  /** Move a sound clip, or trim its start or end (the sound under the other edge stays put). */
+  function aclipDown(e: PointerEvent, id: number, mode: 'move' | 'a' | 'b') {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const c0 = ed.aclipById(id);
+    if (!c0) return;
+    pause();
+    ed.setSel({ kind: 'aclip', id });
+    const t0 = tAt(e.clientX), x0 = e.clientX, len = c0.b - c0.a, f = ed.frame();
+    const targets = [...clipEdges(), ed.opos()];
+    for (const x of ed.doc().audio ?? []) if (x.id !== id) targets.push(x.o, x.o + x.b - x.a);
+    // Dragging it back to where it plays in sync snaps there too.
+    const sy = ed.syncOf(c0);
+    if (sy) targets.push(sy.o, sy.o + len);
+    let moved_ = false;
+    ed.hist.begin();
+    ed.setAudioDrag(true);
+    startDrag(e, {
+      scroll: true,
+      move(ev) {
+        if (!moved_ && Math.abs(ev.clientX - x0) < 3) return;
+        moved_ = true;
+        const d = tAt(ev.clientX) - t0;
+        if (mode === 'move') {
+          const o = fr(Math.max(0, Math.min(ed.total() - f, snap(c0.o + d, [0, len], targets, ev.altKey))));
+          ed.patchAClip(id, { o }, true);
+        } else if (mode === 'a') {
+          const x = snap(c0.o + d, [0], targets, ev.altKey);
+          const da = Math.max(-c0.a, -c0.o, Math.min(len - f, fr(x - c0.o)));
+          ed.patchAClip(id, { a: c0.a + da, o: c0.o + da }, true);
+        } else {
+          const x = snap(c0.o + len + d, [0], targets, ev.altKey);
+          ed.patchAClip(id, { b: Math.max(c0.a + f, Math.min(ed.dur(), fr(c0.a + (x - c0.o)))) }, true);
+        }
+      },
+      up(ev) {
+        ed.hist.end();
+        ed.setAudioDrag(false);
+        if (!moved_) { const t = clampT(tAt(ev.clientX)); ed.seek(Math.min(fr(t), fr(ed.total()) - f)); }
+      },
+    });
+  }
+  const offText = (off: number) => `${off > 0 ? '+' : '−'}${Math.abs(off) < 0.995 ? `${Math.round(Math.abs(off) * 1000)} ms` : `${Math.abs(off).toFixed(2)} s`}`;
+
   // ── Scrollbar ──────────────────────────────────────────────────────────────
   function scrollDown(e: PointerEvent) {
     if (e.button !== 0) return;
@@ -602,6 +708,51 @@ export function Timeline(p: { ed: Editor; api: (a: TimelineApi) => void }) {
             }}</For>
           </div>
         </div>
+        <Show when={ed.hasAudio()}>
+          <div class="vx-alane" classList={{ detached: ed.detached() }} style={{ height: `${laneH()}px` }} onPointerDown={trackDown}
+            onPointerMove={(e) => { if (!active) setHover(tAt(e.clientX)); }} onPointerLeave={() => setHover(null)}>
+            <canvas class="vx-wave" ref={canvas} style={{ width: `${width()}px`, height: `${laneH()}px` }} />
+            <Show when={ed.detached()}>
+              <div class="vx-aclips" style={{ transform: `translateX(${-start() * pps()}px)` }}>
+                <For each={aIds()}>{(id) => {
+                  const c = { id };
+                  const live = () => ed.aclipById(id) ?? { id, a: 0, b: 0, o: 0 };
+                  const off = () => { const s = ed.syncOf(live()); return s && Math.abs(s.off) >= ed.frame() * 0.5 ? s : null; };
+                  return (
+                    <div class="vx-aclip" classList={{ sel: selAId() === c.id, muted: !!live().mute }}
+                      style={{
+                        transform: `translate(${live().o * pps()}px, ${2 + (aRows().row.get(c.id) ?? 0) * rowH()}px)`,
+                        width: `${Math.max(4, (live().b - live().a) * pps())}px`, height: `${rowH() - 2}px`,
+                      }}
+                      onPointerDown={(e) => aclipDown(e, c.id, 'move')}>
+                      <Show when={off()}>{(s) => (
+                        <button class="vx-async num" onPointerDown={(e) => e.stopPropagation()} onClick={() => ed.patchAClip(c.id, { o: s().o })}
+                          data-tip="Out of sync with the picture. Click to put it back">{offText(s().off)}</button>
+                      )}</Show>
+                      <div class="vx-aclip-h vx-aclip-ha" data-tip="Drag to trim the start" onPointerDown={(e) => aclipDown(e, c.id, 'a')} />
+                      <div class="vx-aclip-h vx-aclip-hb" data-tip="Drag to trim the end" onPointerDown={(e) => aclipDown(e, c.id, 'b')} />
+                    </div>
+                  );
+                }}</For>
+              </div>
+            </Show>
+            <Show when={ed.detached() && !ed.audioState().ready}>
+              <span class="vx-alane-note">{ed.audioState().error ?? 'Preparing the sound…'}</span>
+            </Show>
+            <div class="vx-alane-acts" onPointerDown={(e) => e.stopPropagation()}>
+              <Show when={stereo()}>
+                <button class="vx-alane-btn" classList={{ on: aExp() }} onClick={toggleExp} data-tip={aExp() ? 'Show the channels together' : 'Show left and right channels'} aria-label="Channels" aria-pressed={aExp()}>
+                  <VxIcon name="channels" size={14} />
+                </button>
+              </Show>
+              <button class="vx-alane-btn" onClick={() => (ed.detached() ? ed.relinkAudio() : ed.detachAudio())}
+                data-tip={ed.detached() ? 'Re-link audio: the sound follows the video clips again' : 'Detach audio: move, trim and split the sound on its own'}
+                aria-label={ed.detached() ? 'Re-link audio' : 'Detach audio'}>
+                <VxIcon name={ed.detached() ? 'link' : 'unlink'} size={14} /><span>{ed.detached() ? 'Re-link' : 'Detach'}</span>
+              </button>
+            </div>
+          </div>
+        </Show>
         <Show when={annRows().items.length}>
           <div class="vx-lanes" style={{ height: `${annRows().count * LANE_H}px` }}>
             <Index each={annRows().items}>{(it) => {

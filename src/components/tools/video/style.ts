@@ -34,10 +34,10 @@ export const STYLE_KEYS: Record<AnnKind, (keyof Ann)[]> = {
   blur: ['color', 'blur', 'strength', 'feather', 'shape', 'fadeIn', 'fadeOut'],
 };
 
-/** Alpha of an annotation at source time t (opacity × fades), 0 when not showing. */
-export function annAlpha(a: Ann, t: number, always = false) {
+/** Alpha of an annotation at source time t (opacity × fades), 0 outside its time range. */
+export function annAlpha(a: Ann, t: number) {
   const s = st(a);
-  if (t < a.start - 1e-4 || t >= a.end - 1e-4) return always ? s.opacity : 0;
+  if (t < a.start - 1e-4 || t >= a.end - 1e-4) return 0;
   let f = 1;
   if (s.fadeIn > 0) f = Math.min(f, (t - a.start) / s.fadeIn);
   if (s.fadeOut > 0) f = Math.min(f, (a.end - t) / s.fadeOut);

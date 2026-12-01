@@ -33,6 +33,10 @@ export interface OvlState {
   accent: string;
   /** Hold-to-compare: show the picture without annotations. */
   bare: boolean;
+  /** The timeline's clips as source ranges [a, b) in play order (the layer's playback clock
+   *  never runs past the clip it is in), and the frame rate. */
+  clips: [number, number][];
+  fps: number;
 }
 
 /** Page → layer: the playhead while paused (the layer extrapolates it while playing). */

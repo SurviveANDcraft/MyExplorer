@@ -2,7 +2,7 @@
 // selected (colour, crop/rotation, sound). Every slider previews live and lands as one undo step.
 import { createSignal, For, JSX, onCleanup, Show } from 'solid-js';
 import type { Editor } from './editor';
-import { ADJUST0, Adjust, Ann, ASPECTS, fmtTime } from './model';
+import { ADJUST0, Adjust, Ann, ASPECTS, Channels, fmtTime } from './model';
 import { COLORS, fitText } from './render';
 import { adjustActive, PRESETS, presetAdjust, st } from './style';
 import { VxIcon } from './icons';
@@ -104,7 +104,11 @@ export function Inspector(p: { ed: Editor; onSaveFrame: () => void }) {
   return (
     <aside class="vxi" aria-label="Properties">
       {/* Keyed by id: edits replace the annotation object, the panel (and a slider mid-drag) stays. */}
-      <Show when={ed.selAnn()?.id} keyed fallback={<VideoProps ed={ed} onSaveFrame={p.onSaveFrame} />}>
+      <Show when={ed.selAnn()?.id} keyed fallback={
+        <Show when={ed.selAClip()?.id} keyed fallback={<VideoProps ed={ed} onSaveFrame={p.onSaveFrame} />}>
+          {(id) => <AClipProps ed={ed} id={id} />}
+        </Show>
+      }>
         {(id) => <AnnProps ed={ed} id={id} />}
       </Show>
     </aside>
@@ -306,6 +310,16 @@ function VideoProps(p: { ed: Editor; onSaveFrame: () => void }) {
             <Seg value={ed.doc().mute} set={(v) => ed.commit({ mute: v })} options={[{ v: false, label: 'Keep' }, { v: true, label: 'Remove' }]} />
           </Row>
           <Show when={!ed.doc().mute}>
+            <Row label="Track">
+              <Seg value={ed.detached()} set={(v) => (v ? ed.detachAudio() : ed.relinkAudio())}
+                options={[{ v: false, label: 'Linked', tip: 'The sound follows the video clips' }, { v: true, label: 'Detached', tip: 'Move, trim and split the sound on its own' }]} />
+            </Row>
+            <Show when={!ed.mono()}>
+              <Row label="Channels"><span /></Row>
+              <Seg value={ed.doc().channels ?? 'stereo'} set={(v) => ed.commit({ channels: v })} options={CHANNELS} />
+            </Show>
+            <Slider ed={ed} label="Balance" value={(ed.doc().balance ?? 0) * 100} min={-100} max={100} def={0} center
+              fmt={(v) => (Math.abs(v) < 0.5 ? 'Center' : `${Math.round(Math.abs(v))} ${v < 0 ? 'L' : 'R'}`)} set={(v, l) => (l ? ed.live : ed.commit)({ balance: v / 100 })} />
             <Slider ed={ed} label="Volume" value={vol() * 100} min={0} max={100} def={100} fmt={(v) => `${Math.round(v)}%`} set={(v, l) => (l ? ed.live : ed.commit)({ volume: v / 100 })} />
             <Slider ed={ed} label="Fade in" value={ed.doc().afadeIn ?? 0} min={0} max={5} step={0.1} def={0} fmt={(v) => (v ? `${v.toFixed(1)} s` : 'Off')} set={(v, l) => (l ? ed.live : ed.commit)({ afadeIn: v })} />
             <Slider ed={ed} label="Fade out" value={ed.doc().afadeOut ?? 0} min={0} max={5} step={0.1} def={0} fmt={(v) => (v ? `${v.toFixed(1)} s` : 'Off')} set={(v, l) => (l ? ed.live : ed.commit)({ afadeOut: v })} />
@@ -313,5 +327,53 @@ function VideoProps(p: { ed: Editor; onSaveFrame: () => void }) {
         </Section>
       </Show>
     </>
+  );
+}
+
+const CHANNELS: { v: Channels; label: string; tip: string }[] = [
+  { v: 'stereo', label: 'Stereo', tip: 'As recorded' },
+  { v: 'mono', label: 'Mono', tip: 'Both channels mixed, on both sides' },
+  { v: 'left', label: 'Left', tip: 'The left channel on both sides' },
+  { v: 'right', label: 'Right', tip: 'The right channel on both sides' },
+  { v: 'swap', label: 'Swap', tip: 'Left and right swapped' },
+];
+
+/** A detached sound clip: gain, mute, and where it sits against the picture. */
+function AClipProps(p: { ed: Editor; id: number }) {
+  const ed = p.ed;
+  const c = () => ed.aclipById(p.id)!;
+  const sync = () => ed.syncOf(c());
+  const offText = (off: number) => `${Math.abs(off) < 0.995 ? `${Math.round(Math.abs(off) * 1000)} ms` : `${Math.abs(off).toFixed(2)} s`} ${off > 0 ? 'late' : 'early'}`;
+  return (
+    <Show when={c()}>
+      <div class="vxi-head">
+        <span class="vxi-title">Sound clip</span>
+        <span class="flex" />
+        <button class="vx-icon-btn" onClick={() => ed.splitAClip(p.id)} data-tip="Split at the playhead  (S)" aria-label="Split"><VxIcon name="split" size={15} /></button>
+        <button class="vx-icon-btn" onClick={() => ed.removeAClip(p.id)} data-tip="Delete  (Delete)" aria-label="Delete"><VxIcon name="trash" size={15} /></button>
+      </div>
+      <Section title="Sound" id="aclip">
+        <Row label="Sound">
+          <Seg value={!!c().mute} set={(v) => ed.patchAClip(p.id, { mute: v })} options={[{ v: false, label: 'On' }, { v: true, label: 'Muted' }]} />
+        </Row>
+        <Show when={!c().mute}>
+          <Slider ed={ed} label="Volume" value={(c().vol ?? 1) * 100} min={0} max={200} def={100} fmt={(v) => `${Math.round(v)}%`}
+            set={(v, l) => ed.patchAClip(p.id, { vol: v / 100 }, l)} />
+        </Show>
+        <Row label="Sync">
+          <Show when={sync()} fallback={<span class="vxi-val">Footage not in the video</span>}>
+            {(s) => (
+              <Show when={Math.abs(s().off) >= ed.frame() * 0.5} fallback={<span class="vxi-val">In sync</span>}>
+                <button class="vxi-chip" onClick={() => ed.patchAClip(p.id, { o: s().o })} data-tip="Move it back in sync with the picture">{offText(s().off)} · Sync</button>
+              </Show>
+            )}
+          </Show>
+        </Row>
+        <Row label="Plays"><span class="vxi-val num">{fmtTime(c().o)} – {fmtTime(c().o + c().b - c().a)}</span></Row>
+      </Section>
+      <div class="vxi-btns" style={{ padding: '4px 16px 16px' }}>
+        <button class="vx-opt" onClick={ed.relinkAudio} data-tip="Put the sound back with the video clips">Re-link audio</button>
+      </div>
+    </Show>
   );
 }

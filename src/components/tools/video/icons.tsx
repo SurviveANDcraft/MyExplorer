@@ -42,6 +42,9 @@ const VX = {
   copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/>' + p('M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2'),
   camera: p('M4.5 8.5a2 2 0 0 1 2-2h2l1.5-2h4l1.5 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z') + '<circle cx="12" cy="13" r="3.2"/>',
   panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>' + p('M14.5 4.5v15'),
+  link: p('M10 14a3.5 3.5 0 0 0 5 0l3-3a3.5 3.5 0 0 0-5-5l-1 1') + p('M14 10a3.5 3.5 0 0 0-5 0l-3 3a3.5 3.5 0 0 0 5 5l1-1'),
+  unlink: p('M13 7l1-1a3.5 3.5 0 0 1 5 5l-1 1M11 17l-1 1a3.5 3.5 0 0 1-5-5l1-1') + p('M8.5 4.5v2M4.5 8.5h2M15.5 19.5v-2M19.5 15.5h-2'),
+  channels: p('M4 9v6M7 6.5v11M10 9v6') + p('M14 10v4M17 7.5v9M20 10v4'),
 } as const;
 export type VxIconName = keyof typeof VX;
 

@@ -7,12 +7,13 @@ import {
 } from './model';
 import { layout, moved, newClipId, toSource, totalOf } from './clips';
 import { measureText } from './render';
-import { invoke } from '../../../ipc/invoke';
-import type { Adjust } from './model';
+import { invoke, listen } from '../../../ipc/invoke';
+import type { AClip, Adjust } from './model';
+import type { AudioPeaks } from '../../../ipc/types';
 import { adjustOf, fxBox, grade, STYLE_KEYS, st as annSt } from './style';
 
 export type Tool = 'trim' | 'crop' | 'annotate';
-export type Sel = { kind: 'seg'; i: number } | { kind: 'gap'; a: number; b: number } | { kind: 'ann'; id: number } | null;
+export type Sel = { kind: 'seg'; i: number } | { kind: 'gap'; a: number; b: number } | { kind: 'ann'; id: number } | { kind: 'aclip'; id: number } | null;
 
 let annSeq = 1;
 
@@ -151,7 +152,6 @@ export function createEditor(path: string) {
     const off = compare();
     const v = view();
     const o = cropOrigin();
-    const selId = tool() === 'annotate' ? (sel() as { kind: string; id?: number } | null)?.id : undefined;
     return {
       grade: off ? grade({ ...adj, exposure: 0, contrast: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0 }) : grade(adj),
       vignette: off ? 0 : adj.vignette / 100,
@@ -160,7 +160,7 @@ export function createEditor(path: string) {
       rot: Math.round(((s.rotate + doc().rotate) % 360) / 90),
       sw: s.width, sh: s.height, cx: o.x, cy: o.y,
       boxes: doc().anns.filter((a) => a.kind === 'blur' && Math.abs(a.w) > 2 && Math.abs(a.h) > 2)
-        .map((a) => ({ start: a.start, end: a.end, always: a.id === selId, v: fxBox(a, W(), H()) })),
+        .map((a) => ({ start: a.start, end: a.end, v: fxBox(a, W(), H()) })),
     };
   });
   // One update in flight at a time, latest wins: mpv applies a change at its next frame, so
@@ -266,8 +266,103 @@ export function createEditor(path: string) {
     if (!s) return false;
     if (s.kind === 'seg') return removeSeg(s.i);
     if (s.kind === 'ann') { commit({ anns: doc().anns.filter((a) => a.id !== s.id) }); setSel(null); return true; }
+    if (s.kind === 'aclip') return removeAClip(s.id);
     return false;
   }
+
+  // ── Sound ──────────────────────────────────────────────────────────────────
+  // Linked (doc.audio missing), the sound is the video clips' own and follows every edit.
+  // Detached, it is its own clips (source range, timeline place, gain), moved and trimmed freely;
+  // video edits leave them alone. Gaps are silence, overlaps mix (audio.rs mixes them, for the
+  // preview and the export alike).
+  const hasAudio = () => !!st()?.audio;
+  const detached = () => !!doc().audio;
+  /** The sound as clips in timeline time: the detached clips, or the video clips' own sound. */
+  const aclips = createMemo((): AClip[] => doc().audio ?? clips().map((c) => ({ id: -c.id, a: c.a, b: c.b, o: c.o })));
+  const aclipById = (id: number) => doc().audio?.find((c) => c.id === id);
+  const selAClip = () => { const s = sel(); return s?.kind === 'aclip' ? aclipById(s.id) ?? null : null; };
+  function detachAudio() {
+    if (detached() || !hasAudio()) return;
+    commit({ audio: clips().map((c) => ({ id: newClipId(), a: c.a, b: c.b, o: c.o })) });
+  }
+  function relinkAudio() {
+    if (!detached()) return;
+    batch(() => {
+      commit({ audio: null });
+      if (sel()?.kind === 'aclip') setSel(null);
+    });
+  }
+  const patchAClip = (id: number, p: Partial<AClip>, asLive = false) => {
+    const audio = doc().audio?.map((c) => (c.id === id ? { ...c, ...p } : c));
+    if (!audio) return;
+    if (asLive) live({ audio }); else commit({ audio });
+  };
+  function removeAClip(id: number) {
+    const audio = doc().audio;
+    if (!audio?.some((c) => c.id === id)) return false;
+    batch(() => { commit({ audio: audio.filter((c) => c.id !== id) }); setSel(null); });
+    return true;
+  }
+  /** S with a sound clip selected: split it at the playhead; the right half is selected. */
+  function splitAClip(id: number) {
+    const audio = doc().audio, c = aclipById(id);
+    if (!audio || !c) return false;
+    const t = snapFrame(opos(), fps());
+    if (t - c.o < frame() * 0.5 || c.o + (c.b - c.a) - t < frame() * 0.5) return false;
+    const s = c.a + (t - c.o), nid = newClipId();
+    const i = audio.indexOf(c);
+    batch(() => {
+      commit({ audio: [...audio.slice(0, i), { ...c, b: s }, { ...c, id: nid, a: s, o: t }, ...audio.slice(i + 1)] });
+      setSel({ kind: 'aclip', id: nid });
+    });
+    return true;
+  }
+  /** Where a sound clip plays in sync with the picture (the video clip with its footage nearest
+   *  to it), and how far it is from there (seconds; null when its footage isn't in the video). */
+  function syncOf(c: AClip): { o: number; off: number } | null {
+    let best: { o: number; off: number } | null = null;
+    for (const v of clips()) {
+      if (Math.min(v.b, c.b) - Math.max(v.a, c.a) < frame() * 0.5) continue;
+      const o = v.o + (c.a - v.a), off = c.o - o;
+      if (!best || Math.abs(off) < Math.abs(best.off)) best = { o, off };
+    }
+    return best;
+  }
+  /** A sound clip is being dragged (the preview's mix is rebuilt when it ends). */
+  const [audioDrag, setAudioDrag] = createSignal(false);
+  // The preview's sound: the channel mapping, and (detached) the mix of the clips.
+  let audioKey = '', audioTimer = 0, audioAt = 0;
+  createEffect(() => {
+    const id = player.id();
+    if (id == null || !ready() || !hasAudio() || audioDrag()) return;
+    const d = doc();
+    const spec = {
+      id, src: path, total: total(), channels: d.channels ?? 'stereo', balance: d.balance ?? 0,
+      clips: d.audio ? d.audio.map((c) => ({ a: c.a, b: c.b, o: c.o, vol: c.mute ? 0 : c.vol ?? 1 })) : null,
+    };
+    const key = JSON.stringify(spec);
+    if (key === audioKey) return;
+    audioKey = key;
+    // A slider drag changes it many times a second: at most every 120 ms, the last one always.
+    clearTimeout(audioTimer);
+    const go = () => { audioAt = performance.now(); invoke('vedit_audio', spec).catch(() => {}); };
+    const wait = 120 - (performance.now() - audioAt);
+    if (wait <= 0) go(); else audioTimer = window.setTimeout(go, wait);
+  });
+  onCleanup(() => clearTimeout(audioTimer));
+  /** Preparing the detached sound (the first time, its PCM copy is made). */
+  const [audioState, setAudioState] = createSignal<{ ready: boolean; error: string | null }>({ ready: true, error: null });
+  const offAudio = listen('vedit:audio', (s) => { if (s.id === player.id()) setAudioState({ ready: s.ready, error: s.error }); });
+  onCleanup(() => { offAudio.then((f) => f()).catch(() => {}); });
+  /** The source's waveform (peaks per channel, source time), loaded once. */
+  const [peaks, setPeaks] = createSignal<AudioPeaks | null>(null);
+  createEffect(on([ready, hasAudio], ([r, a]) => {
+    if (!r || !a || peaks()) return;
+    const perSecond = Math.min(400, Math.max(50, Math.floor(300_000 / Math.max(1, dur()))));
+    invoke('audio_peaks', { path, perSecond }).then((p) => setPeaks(p)).catch(() => {});
+  }));
+  /** The source is mono (channel options don't apply). */
+  const mono = () => peaks()?.channels === 1;
 
   function rotate() {
     const turns = 1;
@@ -377,6 +472,8 @@ export function createEditor(path: string) {
     rotate, setAspect, resetCrop, commit, live,
     newAnn, addAnn, annById, patchAnn, selAnn, visibleAt, defaultSize, outLength, lastEnd, firstStart,
     compare, setCompare, adjust, setAdjust, defaults, remember, styleAnn, nudge, duplicateAnn, caret, setCaret, layerDrag, setLayerDrag, layerOk, setLayerOk, cropOrigin,
+    hasAudio, detached, aclips, aclipById, selAClip, detachAudio, relinkAudio, patchAClip, removeAClip, splitAClip, syncOf, audioDrag, setAudioDrag,
+    audioState, peaks, mono,
   };
   // Dev builds: reachable from DevTools (and the timeline tests).
   if (import.meta.env.DEV) (window as unknown as { __vx?: unknown }).__vx = api;
