@@ -50,7 +50,7 @@ export interface Settings {
   anywhereStartup: boolean;
 }
 
-export type SavedLoc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string };
+export type SavedLoc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string } | { kind: 'tool'; id: string; path: null };
 export interface SavedSession { tabs: SavedLoc[]; active: number; split: [number, number] | null; at: number }
 export interface SavedSearch {
   query: string; scope: string | null; kind: string; date: string; size: string;

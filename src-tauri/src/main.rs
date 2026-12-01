@@ -11,6 +11,7 @@ mod error;
 mod fs;
 mod grep;
 mod images;
+mod imgedit;
 mod index;
 mod integration;
 mod launch;
@@ -150,6 +151,9 @@ fn main() {
             anywhere::anywhere_hide,
             anywhere::anywhere_reveal,
             anywhere::main_boot,
+            commands::image_save,
+            commands::image_undo_replace,
+            commands::image_pick,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

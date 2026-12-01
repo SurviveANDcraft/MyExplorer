@@ -9,6 +9,7 @@ import { flip, startTabDrag } from '../state/tabdrag';
 import {
   activeId, closeSplit, closeTab, currentDir, hasClosedTabs, inSplit, reopenClosedTab, splitPartner, Tab, tabs, tabTitle,
 } from '../state/tabs';
+import { pageIcon } from '../state/tabs';
 import { openMenu, toastError } from '../state/ui';
 
 async function win() {
@@ -51,7 +52,7 @@ function TabItem(p: { tab: Tab; index: number }) {
     <div ref={el} class="tab" classList={{ active: activeId() === p.tab.id, paired: paired(), 'join-r': joinR(), 'join-l': joinL(), 'pair-on': pairActive() }}
       data-tab-id={p.tab.id} data-drop={dir() ?? undefined}
       role="tab" aria-selected={activeId() === p.tab.id} title={dir() ?? tabTitle(p.tab)} onPointerDown={onDown} onContextMenu={onMenu}>
-      <Icon name={p.tab.search() ? 'search' : dir() ? iconForPath(dir()!) : p.tab.loc().kind === 'storage' ? 'storage' : p.tab.loc().kind === 'recent' ? 'activity' : 'home'} />
+      <Icon name={p.tab.search() ? 'search' : dir() ? iconForPath(dir()!) : pageIcon(p.tab.loc())} />
       <span class="tab-title">{p.tab.search() ? `Search: ${p.tab.search()!.query || '…'}` : tabTitle(p.tab)}</span>
       <button class="tab-close" title={tip('tab.close', 'Close tab')} onClick={() => closeTab(p.tab)}><Icon name="close" size={12} /></button>
     </div>

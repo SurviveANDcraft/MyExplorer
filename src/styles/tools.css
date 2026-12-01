@@ -1,0 +1,6 @@
+/* Tool pages (see tools/registry.ts). */
+.tool-missing { position: relative; flex: 1 1 auto; }
+.pv-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.pv-tools:empty { display: none; }
+.tool-btn { gap: 6px; }
+.ql-head .tool-btn + .btn { margin-left: -8px; }

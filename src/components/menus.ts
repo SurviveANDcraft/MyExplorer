@@ -5,6 +5,7 @@ import { settings } from '../state/settings';
 import { pathAt, selectedIndices, sortBy, sortByRelevance, splitShowing, Tab, updateView } from '../state/tabs';
 import type { MenuItem } from '../state/ui';
 import { MenuSpec, openWithShell, Shell, shellTarget } from './shellMenu';
+import { toolMenuItems } from '../tools/actions';
 
 export const newMenu = (): MenuItem[] => [
   { cmd: 'file.newFolder' },
@@ -70,6 +71,7 @@ export function itemMenu(t: Tab, shell: Shell): MenuSpec {
       { label: 'Open', icon: 'external', cmd: 'item.open', run: () => openSelection() },
       ...(dirs.length ? [{ cmd: 'item.openNewTab' } as MenuItem] : []),
       ...(!allDirs && single ? [openWithItem(shell)] : []),
+      ...toolMenuItems(t),
       ...(single && allDirs ? [{ cmd: 'shell.terminal' } as MenuItem] : []),
       // Search results live anywhere: jump to the folder that holds the item.
       ...(single && t.search() ? [{ cmd: 'item.openLocation' } as MenuItem] : []),

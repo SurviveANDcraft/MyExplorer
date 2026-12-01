@@ -71,7 +71,7 @@ export default function App() {
         <main class="surface">
           <div class="surface-main">
             <div class="viewwrap"><Panes /></div>
-            <Show when={settings.previewPane && !activeTab()?.search()?.content && page() !== 'storage' && page() !== 'recent'}><PreviewPane /></Show>
+            <Show when={settings.previewPane && !activeTab()?.search()?.content && page() !== 'storage' && page() !== 'recent' && page() !== 'tool'}><PreviewPane /></Show>
           </div>
           <StatusBar />
         </main>

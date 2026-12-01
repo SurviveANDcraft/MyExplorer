@@ -10,8 +10,9 @@ const OFFER_MS = 12_000;
 /** Saving waits until the offer is decided, so a quick launch can't overwrite what's on offer. */
 let armed = false;
 
-const toSaved = (l: Loc): SavedLoc => (l.kind === 'dir' ? { kind: 'dir', path: l.path } : { kind: l.kind });
-const sameLoc = (a: SavedLoc, b: SavedLoc) => a.kind === b.kind && (a.kind !== 'dir' || samePath(a.path, (b as { path: string }).path));
+// Tool pages come back empty: a file is only read again when the user opens it.
+const toSaved = (l: Loc): SavedLoc => (l.kind === 'dir' ? { kind: 'dir', path: l.path } : l.kind === 'tool' ? { kind: 'tool', id: l.id, path: null } : { kind: l.kind });
+const sameLoc = (a: SavedLoc, b: SavedLoc) => a.kind === b.kind && (a.kind === 'dir' ? samePath(a.path, (b as { path: string }).path) : a.kind !== 'tool' || a.id === (b as typeof a).id);
 
 function snapshot(): SavedSession {
   const list = tabs();

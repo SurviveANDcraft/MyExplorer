@@ -10,6 +10,7 @@ import { PdfView } from './viewers/PdfView';
 import { SheetView } from './viewers/SheetView';
 import { VideoView } from './viewers/VideoView';
 import { OFFICE_EXT, OfficeView } from './viewers/OfficeView';
+import { ToolButtons } from './tools/ToolButtons';
 
 export interface PreviewTarget { path: string; name: string; flags: number; modified: number }
 
@@ -177,6 +178,7 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
       <Show when={p.mode === 'pane'}>
         <div class="pv-meta">
           <div class="pv-name" title={p.item.name}>{p.item.name}</div>
+          <div class="pv-tools"><ToolButtons path={p.item.path} name={p.item.name} flags={p.item.flags} /></div>
           <Show when={info()}>{(i) => (
             <dl>
               <dt>Type</dt><dd>{i().typeName}</dd>

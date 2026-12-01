@@ -7,6 +7,9 @@ import { setSettings, settings } from '../state/settings';
 import { displayName, driveLabel, drives, frecentDirs, iconForPath, known, knownEntries } from '../state/system';
 import { activeTab, currentDir, navigate, openDir } from '../state/tabs';
 import { MenuItem, openMenu, toastError } from '../state/ui';
+import { tip } from '../commands/registry';
+import { openTool, toolCommandId } from '../tools/actions';
+import { ToolDef, TOOLS } from '../tools/registry';
 
 function folderMenu(path: string, pinned: boolean): MenuItem[] {
   return [
@@ -50,6 +53,22 @@ function Node(p: { path: string; label?: string; icon?: IconName; depth: number;
       <Show when={open() && kids()}>
         <For each={kids()!}>{(k) => <Node path={join(p.path, k)} label={k} icon="folder" depth={p.depth + 1} />}</For>
       </Show>
+    </div>
+  );
+}
+
+function ToolItem(p: { tool: ToolDef }) {
+  const active = () => p.tool.isAt(activeTab().loc()) && !activeTab().search();
+  return (
+    <div class="sb-item sb-top sb-tool" classList={{ active: active() }} role="treeitem" tabindex="-1"
+      data-tip={tip(toolCommandId(p.tool), `${p.tool.label}: ${p.tool.description}`)}
+      onClick={() => openTool(p.tool.id)}
+      onAuxClick={(e) => { if (e.button === 1) openTool(p.tool.id, { newTab: true }); }}
+      onContextMenu={(e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY, items: [
+        { label: 'Open', icon: 'external', run: () => openTool(p.tool.id) },
+        { label: 'Open in new tab', icon: 'tab', run: () => openTool(p.tool.id, { newTab: true }) },
+      ] }); }}>
+      <span class="sb-chev-space" /><Icon name={p.tool.icon} /><span class="sb-label">{p.tool.label}</span>
     </div>
   );
 }
@@ -101,8 +120,6 @@ export function Sidebar() {
   let pinList!: HTMLDivElement;
   const frequent = () => frecentDirs().filter((f) => !settings.pinned.some((p) => samePath(p, f.path))).slice(0, 5);
   const homeActive = () => activeTab().loc().kind === 'home' && !activeTab().search();
-  const storageActive = () => activeTab().loc().kind === 'storage' && !activeTab().search();
-  const recentActive = () => activeTab().loc().kind === 'recent' && !activeTab().search();
   const startResize = (e: PointerEvent) => {
     e.preventDefault();
     const x0 = e.clientX, w0 = settings.sidebarWidth;
@@ -117,12 +134,6 @@ export function Sidebar() {
       <div class="sb-scroll">
         <div class="sb-item sb-top" classList={{ active: homeActive() }} onClick={() => navigate(activeTab(), { kind: 'home' })}>
           <span class="sb-chev-space" /><Icon name="home" /><span class="sb-label">Home</span>
-        </div>
-        <div class="sb-item sb-top" classList={{ active: recentActive() }} onClick={() => navigate(activeTab(), { kind: 'recent' })}>
-          <span class="sb-chev-space" /><Icon name="activity" /><span class="sb-label">Recent changes</span>
-        </div>
-        <div class="sb-item sb-top" classList={{ active: storageActive() }} onClick={() => navigate(activeTab(), { kind: 'storage' })}>
-          <span class="sb-chev-space" /><Icon name="storage" /><span class="sb-label">Storage</span>
         </div>
         <Show when={settings.pinned.length}>
           <Section title="Pinned">
@@ -154,6 +165,9 @@ export function Sidebar() {
               } />
             );
           }}</For>
+        </Section>
+        <Section title="Tools">
+          <For each={TOOLS}>{(tool) => <ToolItem tool={tool} />}</For>
         </Section>
       </div>
       <div class="sb-resizer" onPointerDown={startResize} onDblClick={() => setSettings('sidebarWidth', 240)} />
