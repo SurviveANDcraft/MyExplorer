@@ -147,6 +147,40 @@ export interface CleanupItem {
 export interface CleanupList { items: CleanupItem[]; total: number; pending: number; tookMs: number }
 export interface RecycleBin { size: number; items: number }
 
+// ── Transfers (MyExplorer's copy/move engine; live: `transfer:update`) ───────
+export type TransferMode = 'copy' | 'move';
+export type TransferState = 'conflicts' | 'queued' | 'running' | 'paused' | 'done' | 'cancelled';
+export type ConflictAnswer = 'replace' | 'skip' | 'keep';
+export interface TransferError { path: string; dest: string; code: ErrorCode; message: string }
+export interface TransferConflict {
+  name: string; src: string; dest: string; srcDir: boolean; destDir: boolean;
+  srcSize: number; srcModified: number; destSize: number; destModified: number;
+  /** Same size and modified time. */
+  same: boolean;
+}
+export interface TransferJob {
+  id: number; mode: TransferMode; origin: 'user' | 'undo' | 'redo'; state: TransferState;
+  /** First item's name; count = top-level items. */
+  name: string; count: number;
+  srcDir: string; destDir: string;
+  /** Folders whose listings this job changes. */
+  dirs: string[];
+  totalFiles: number; totalBytes: number; doneFiles: number; doneBytes: number;
+  /** Totals still growing (counting while copying). */
+  counting: boolean;
+  bytesPerSec: number; etaMs: number | null;
+  current: string;
+  errors: TransferError[]; errorCount: number; conflictCount: number;
+  /** Stopped early (e.g. "D:\ is full"); Retry resumes. */
+  aborted: string | null;
+  /** e.g. "SSD → USB drive · one at a time". */
+  strategy: string;
+  destPaths: string[];
+  canUndo: boolean; canRetry: boolean;
+  runMs: number; endedAt: number;
+}
+export interface TransferStart { job: TransferJob | null; conflicts: TransferConflict[] }
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 export interface Commands {
   // filesystem — read
@@ -269,6 +303,21 @@ export interface Commands {
   recycle_bin_info(): RecycleBin;
   /** Empties every drive's Recycle Bin (Windows asks for confirmation). */
   empty_recycle_bin(): void;
+
+  // transfers — MyExplorer's own copy/move queue
+  /** Plans a job; if conflicts come back the job waits for transfer_resolve. job null = nothing to do. */
+  transfer_start(a: { paths: string[]; destDir: string; mode: TransferMode }): TransferStart;
+  /** answers: [index into the conflicts, answer]; the rest get `default`. */
+  transfer_resolve(a: { id: number; default: ConflictAnswer; answers: [number, ConflictAnswer][] }): void;
+  transfer_control(a: { id: number; action: 'pause' | 'resume' | 'cancel' }): void;
+  /** New order for queued jobs (ids). */
+  transfer_reorder(a: { order: number[] }): void;
+  transfer_retry(a: { id: number }): void;
+  transfer_dismiss(a: { id: number }): void;
+  transfer_list(): TransferJob[];
+  transfer_conflicts(a: { id: number }): TransferConflict[];
+  /** Undo this job if it is still the latest change. */
+  transfer_undo(a: { id: number }): UndoResult | null;
 }
 
 // ── Events (backend → frontend, via Tauri `listen`) ──────────────────────────
@@ -281,6 +330,7 @@ export interface Events {
   'video-state': VideoState;
   'surface-click': { hwnd: number; double: boolean };
   'disk:changed': number;                         // index contents or folder sizes changed            // another launch (e.g. a folder double-clicked on the desktop) was forwarded here
+  'transfer:update': TransferJob[];               // every listed job, ≤ ~10 per second while any runs
 }
 
 /** What the app was asked to open at launch. path null = Home; select = item to highlight in path. */
