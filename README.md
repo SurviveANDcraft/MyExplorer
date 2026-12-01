@@ -4,6 +4,10 @@ A fast file explorer for Windows 11: instant search across every drive, tabs, pr
 search inside files, and the familiar File Explorer layout. Built with Rust + Tauri 2
 and SolidJS.
 
+Also built in: a fast copy/move/delete engine with a transfer queue, search from anywhere
+with a global shortcut (Ctrl+Alt+Space), and simple image and video editors (crop, resize,
+blur, annotate, trim, export).
+
 ## Install
 
 Download `MyExplorer_<version>_x64-setup.exe` from
