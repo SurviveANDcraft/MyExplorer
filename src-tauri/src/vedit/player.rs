@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use super::mpvapi::*;
 use crate::error::{AppError, AppResult};
+use super::audio;
 use super::surface;
 use crate::util::*;
 
@@ -117,6 +118,33 @@ pub struct EdPlayer {
     soft: AtomicBool,
     /// Annotation bitmaps are hidden: the editing overlay window draws them.
     suppress: AtomicBool,
+    /// Detached sound: the audio-only player of the mix (see audio.rs).
+    voice: Mutex<Option<Arc<audio::Voice>>>,
+    aud: Mutex<Aud>,
+}
+
+/// The page's sound settings, applied to whichever player makes the sound.
+#[derive(Default)]
+struct Aud {
+    mute: bool,
+    volume: f64,
+    speed: f64,
+    /// The sound plays from the mix (the picture's own sound is muted).
+    detached: bool,
+    /// mpv `af` value (the channel mapping), '' for none.
+    af: String,
+    /// Latest detach request (a slow PCM copy only loads if nothing newer came).
+    want: u64,
+    /// Speed correction applied to the voice, and when it was last adjusted.
+    nudge: f64,
+    last_fix: Option<Instant>,
+}
+
+#[derive(Serialize, Clone)]
+struct AudioStatus {
+    id: u32,
+    ready: bool,
+    error: Option<String>,
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -225,6 +253,165 @@ impl EdPlayer {
     }
 }
 
+// ── Detached sound ──────────────────────────────────────────────────────────
+
+impl EdPlayer {
+    fn apply_mute(&self) {
+        let (mute, detached) = {
+            let a = self.aud.lock();
+            (a.mute, a.detached)
+        };
+        self.mpv.set("mute", if mute || detached { "yes" } else { "no" });
+        if let Some(v) = self.voice.lock().clone() {
+            v.set("mute", if mute { "yes" } else { "no" });
+        }
+    }
+
+    /// Keep the voice on the picture's timeline clock. Called with every new position and on
+    /// pause/play. Paused it rests on the same timeline second. Playing, both players run off the
+    /// same sound device clock, so they only differ by how fast each started (and by the picture's
+    /// short stalls at cuts): the voice's speed is nudged by up to ±4 % to close small gaps
+    /// (pitch-corrected, inaudible) and a gap over 150 ms is closed with a seek.
+    fn sync_voice(&self) {
+        let Some(v) = self.voice.lock().clone() else { return };
+        if !v.loaded.load(Ordering::SeqCst) {
+            return;
+        }
+        let (paused, opos, fps) = {
+            let s = self.state.lock();
+            (s.paused, s.opos, s.fps)
+        };
+        let jumping = self.plan.lock().jumping.is_some();
+        let speed = self.aud.lock().speed;
+        if paused {
+            v.set_paused(true);
+            let mut a = self.aud.lock();
+            if a.nudge != 1.0 {
+                a.nudge = 1.0;
+                v.set_speed(speed);
+            }
+            drop(a);
+            let frame = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
+            if !jumping && (v.now() - opos).abs() > frame * 0.5 {
+                v.seek(opos);
+            }
+            return;
+        }
+        if v.is_paused() {
+            v.seek(opos);
+            v.set_paused(false);
+            self.aud.lock().last_fix = Some(Instant::now());
+            return;
+        }
+        if jumping || v.seeking.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut a = self.aud.lock();
+        if a.last_fix.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            return;
+        }
+        a.last_fix = Some(Instant::now());
+        let err = v.now() - opos;
+        if cfg!(debug_assertions) {
+            // Dev builds report the measured gap (voice minus picture) for the sync tests.
+            emit("vedit:drift", err);
+        }
+        if err.abs() > 0.15 {
+            a.nudge = 1.0;
+            v.set_speed(speed);
+            v.seek(opos);
+            return;
+        }
+        // Ahead: slower for a moment; behind: faster. Closes the gap in about a second.
+        let n = 1.0 - (err * 1.0).clamp(-0.04, 0.04);
+        if (n - a.nudge).abs() > 0.002 || (err.abs() < 0.004 && a.nudge != 1.0) {
+            a.nudge = if err.abs() < 0.004 { 1.0 } else { n };
+            v.set_speed(speed * a.nudge);
+        }
+    }
+}
+
+/// The sound: `clips` None = linked to the picture (the file's own sound), Some = detached
+/// audio clips mixed from the source (see audio.rs). `af` is the channel mapping for mpv.
+pub fn set_audio(id: u32, src: String, clips: Option<Vec<super::audio::MixClip>>, total: f64, af: String) -> AppResult<()> {
+    let p = get(id)?;
+    {
+        let mut a = p.aud.lock();
+        if a.af != af {
+            a.af = af.clone();
+            p.mpv.set("af", &af);
+            if let Some(v) = p.voice.lock().clone() {
+                v.set("af", &af);
+            }
+        }
+    }
+    let Some(clips) = clips else {
+        let had = {
+            let mut a = p.aud.lock();
+            a.want += 1;
+            std::mem::replace(&mut a.detached, false)
+        };
+        if let Some(v) = p.voice.lock().take() {
+            v.shut();
+        }
+        if had {
+            // The picture's own sound picks up where the mix was.
+            p.apply_mute();
+        }
+        return Ok(());
+    };
+    let gen = {
+        let mut a = p.aud.lock();
+        a.detached = true;
+        a.want += 1;
+        a.want
+    };
+    p.apply_mute();
+    if let Some(pcm) = audio::pcm_ready(&src) {
+        return load_mix(&p, pcm, &clips, total);
+    }
+    emit("vedit:audio", AudioStatus { id, ready: false, error: None });
+    let epoch = crate::media::epoch();
+    std::thread::spawn(move || {
+        let r = audio::pcm(&src);
+        if crate::media::epoch() != epoch || p.closed.load(Ordering::Relaxed) || p.aud.lock().want != gen {
+            return;
+        }
+        let r = r.and_then(|pcm| load_mix(&p, pcm, &clips, total));
+        if let Err(e) = r {
+            emit("vedit:audio", AudioStatus { id, ready: false, error: Some(e.message) });
+        }
+    });
+    Ok(())
+}
+
+fn load_mix(p: &Arc<EdPlayer>, pcm: Arc<audio::Pcm>, clips: &[audio::MixClip], total: f64) -> AppResult<()> {
+    let id = p.state.lock().id;
+    let v = {
+        let mut g = p.voice.lock();
+        match g.as_ref() {
+            Some(v) => v.clone(),
+            None => {
+                let v = audio::Voice::new(id)?;
+                let a = p.aud.lock();
+                v.set("volume", &format!("{}", a.volume));
+                v.set("mute", if a.mute { "yes" } else { "no" });
+                v.set("af", &a.af);
+                v.set_speed(a.speed);
+                *g = Some(v.clone());
+                v
+            }
+        }
+    };
+    let (opos, paused) = {
+        let s = p.state.lock();
+        (s.opos, s.paused)
+    };
+    v.load(Arc::new(audio::Mix::new(pcm, clips, total)), opos, paused);
+    emit("vedit:audio", AudioStatus { id, ready: true, error: None });
+    Ok(())
+}
+
 pub struct Opened {
     pub id: u32,
     pub gen: u64,
@@ -271,7 +458,13 @@ pub async fn open(path: String) -> AppResult<Opened> {
         ("demuxer-max-back-bytes", "96MiB"),
         ("demuxer-max-bytes", "96MiB"),
     ];
-    let mpv = match Mpv::new(opts) {
+    // Tests send the sound nowhere (e.g. MX_VEDIT_AO=null).
+    let ao = std::env::var("MX_VEDIT_AO").unwrap_or_default();
+    let mut opts = opts.to_vec();
+    if !ao.is_empty() {
+        opts.push(("ao", &ao));
+    }
+    let mpv = match Mpv::new(&opts) {
         Ok(m) => m,
         Err(e) => {
             surface::destroy(hwnd);
@@ -289,6 +482,8 @@ pub async fn open(path: String) -> AppResult<Opened> {
         closed: AtomicBool::new(false),
         soft: AtomicBool::new(false),
         suppress: AtomicBool::new(false),
+        voice: Mutex::new(None),
+        aud: Mutex::new(Aud { volume: 100.0, speed: 1.0, nudge: 1.0, ..Default::default() }),
     });
     for (i, (name, fmt)) in [
         ("time-pos", FMT_DOUBLE),
@@ -372,6 +567,9 @@ fn event_loop(p: Arc<EdPlayer>) {
                     s.clip = k.cur as i64;
                     s.opos = k.out_pos(s.pos);
                 }
+                if retime {
+                    p.sync_voice();
+                }
                 p.emit(force);
             }
             EV_FILE_LOADED | EV_VIDEO_RECONFIG => {
@@ -428,13 +626,28 @@ pub fn control(id: u32, cmd: &str, value: Option<f64>) -> AppResult<()> {
             m.cmd_async(&[if v < 0.0 { "frame-back-step" } else { "frame-step" }]);
         }
         "speed" => {
-            m.set("speed", &format!("{}", v.clamp(0.25, 4.0)));
+            let sp = v.clamp(0.25, 4.0);
+            m.set("speed", &format!("{sp}"));
+            let n = {
+                let mut a = p.aud.lock();
+                a.speed = sp;
+                a.nudge
+            };
+            if let Some(vc) = p.voice.lock().clone() {
+                vc.set_speed(sp * n);
+            }
         }
         "mute" => {
-            m.set("mute", if v != 0.0 { "yes" } else { "no" });
+            p.aud.lock().mute = v != 0.0;
+            p.apply_mute();
         }
         "volume" => {
-            m.set("volume", &format!("{}", v.clamp(0.0, 100.0)));
+            let vol = format!("{}", v.clamp(0.0, 100.0));
+            m.set("volume", &vol);
+            p.aud.lock().volume = v.clamp(0.0, 100.0);
+            if let Some(vc) = p.voice.lock().clone() {
+                vc.set("volume", &vol);
+            }
         }
         _ => return Err(AppError::invalid_name(format!("Unknown video command {cmd}"))),
     }
@@ -505,6 +718,8 @@ pub fn close(id: u32) {
     if last {
         // The editor closed: the editing layer disappears with the video, whatever the page does.
         super::ovl::release();
+        // And the PCM copies of its sound.
+        super::audio::release_all();
     }
 }
 
@@ -516,6 +731,9 @@ fn shut(p: &EdPlayer) {
     p.mpv.cmd_async(&["stop"]);
     p.mpv.wakeup();
     p.gen.fetch_add(1, Ordering::Relaxed);
+    if let Some(v) = p.voice.lock().take() {
+        v.shut();
+    }
 }
 
 /// Close every player (the page that owned them is gone).

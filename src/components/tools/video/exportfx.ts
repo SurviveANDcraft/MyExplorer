@@ -8,7 +8,7 @@ import { annPng } from './render';
 import { adjustActive, adjustOf, blurAmount, blurKind, featherPx, grade, rgb, st } from './style';
 
 /** The colour/sound/annotation part of the spec for output scale `s` (output px per picture px). */
-export async function lookSpec(ed: Editor, s: number): Promise<Pick<VideoExportSpec, 'overlays' | 'blurs' | 'fx' | 'volume' | 'afadeIn' | 'afadeOut'>> {
+export async function lookSpec(ed: Editor, s: number): Promise<Pick<VideoExportSpec, 'overlays' | 'blurs' | 'fx' | 'volume' | 'afadeIn' | 'afadeOut' | 'audioClips' | 'channels' | 'balance'>> {
   const d = ed.doc();
   const c = d.crop;
   const ox = c?.x ?? 0, oy = c?.y ?? 0;
@@ -37,14 +37,24 @@ export async function lookSpec(ed: Editor, s: number): Promise<Pick<VideoExportS
   const on = adjustActive(adj);
   const fx: VideoExportSpec['fx'] = { grade: grade(on ? adj : ADJUST0), vignette: on ? adj.vignette / 100 : 0, sharpen: on ? adj.sharpen / 100 : 0, colormatrix, colorlevels };
   const vol = d.volume ?? 1;
-  return { overlays, blurs, fx, volume: Math.abs(vol - 1) > 1e-3 ? vol : null, afadeIn: d.afadeIn ?? 0, afadeOut: d.afadeOut ?? 0 };
+  return {
+    overlays, blurs, fx, volume: Math.abs(vol - 1) > 1e-3 ? vol : null, afadeIn: d.afadeIn ?? 0, afadeOut: d.afadeOut ?? 0,
+    audioClips: d.audio ? d.audio.map((c) => ({ a: c.a, b: c.b, o: c.o, vol: c.mute ? 0 : c.vol ?? 1 })) : null,
+    channels: d.channels ?? 'stereo', balance: d.balance ?? 0,
+  };
 }
 
-/** Anything that needs the picture or sound re-made (no lossless copy). */
-export const looksChanged = (ed: Editor) => {
+/** The picture needs re-making (no lossless copy of the video). */
+export const looksChanged = (ed: Editor) => adjustActive(adjustOf(ed.doc()));
+/** The sound is made anew (detached, channels, gain, fades): the picture can still be copied. */
+export const soundChanged = (ed: Editor) => {
   const d = ed.doc();
-  return adjustActive(adjustOf(d)) || Math.abs((d.volume ?? 1) - 1) > 1e-3 || (d.afadeIn ?? 0) > 0 || (d.afadeOut ?? 0) > 0;
+  if (!ed.hasAudio() || d.mute) return false;
+  return !!d.audio || (d.channels ?? 'stereo') !== 'stereo' || Math.abs(d.balance ?? 0) > 1e-3
+    || Math.abs((d.volume ?? 1) - 1) > 1e-3 || (d.afadeIn ?? 0) > 0 || (d.afadeOut ?? 0) > 0;
 };
+/** Containers a lossless copy can carry re-made sound in (export.rs copy_audio_codec). */
+export const remakeSoundOk = (path: string) => ['mp4', 'm4v', 'mov', 'mkv', 'ts', 'mts', 'm2ts', 'webm', 'avi'].includes(path.replace(/^.*\./, '').toLowerCase());
 
 /** Save the frame under the playhead, edited, as a PNG next to the video. Returns its path. */
 export async function saveFrame(ed: Editor): Promise<string> {

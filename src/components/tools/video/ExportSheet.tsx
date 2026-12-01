@@ -6,7 +6,7 @@ import { baseName, fmtSize, parentOf } from '../../../lib/fs';
 import { popIn } from '../../../lib/motion';
 import type { Editor } from './editor';
 import { even, fmtTime, keptLength, OutSize, Quality, Seg } from './model';
-import { lookSpec, looksChanged } from './exportfx';
+import { lookSpec, looksChanged, remakeSoundOk, soundChanged } from './exportfx';
 import { VxIcon } from './icons';
 import { GIF_FPS, GIF_MAX_SECONDS, GIF_WIDTHS, gifDims, LIMITS, sizePlan } from './exportPlan';
 
@@ -53,7 +53,11 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   // Only cuts (and maybe muting) → a stream copy is possible, if every cut is on a keyframe
   // (each clip starts on one, and ends where one begins; the video's own ends are free). Clips
   // are cut one by one and joined, so their order on the timeline doesn't matter.
-  const trimOnly = () => !gif() && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original' && !looksChanged(ed);
+  const trimOnly = () => !gif() && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original' && !looksChanged(ed)
+    && (!soundChanged(ed) || remakeSoundOk(ed.path));
+  /** A lossless copy of the picture with the sound encoded anew. */
+  const soundOnly = () => soundChanged(ed) && lossless();
+  const soundCodec = () => { const e = ed.path.replace(/^.*\./, '').toLowerCase(); return e === 'webm' ? 'Opus' : e === 'avi' ? 'MP3' : 'AAC'; };
   const cuts = createMemo(() => {
     const out: { seg: number; end: boolean; t: number }[] = [];
     const last = ed.dur() - ed.frame() * 0.5;
@@ -258,7 +262,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 <div class="vx-modes">
                   <button class="vx-mode" classList={{ on: lossless() }} disabled={!losslessOk()} onClick={() => { setLimitMb(0); setMode('lossless'); }}>
                     <VxIcon name="bolt" size={18} />
-                    <span><b>Fast, lossless</b><small>Copies the original video. Done in seconds.</small></span>
+                    <span><b>Fast, lossless</b><small>{soundChanged(ed) ? 'Copies the original picture, re-encodes only the sound.' : 'Copies the original video. Done in seconds.'}</small></span>
                   </button>
                   <button class="vx-mode" classList={{ on: !lossless() }} onClick={() => setMode('exact')}>
                     <VxIcon name="film" size={18} />
@@ -279,8 +283,8 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 <Show when={kf() === null}><div class="vx-hint">Couldn't check the keyframes, so the video will be re-encoded.</div></Show>
               </div>
             </Show>
-            <Show when={looksChanged(ed) && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original'}>
-              <div class="vx-hint">Colour and sound changes are applied by re-encoding, so a lossless copy isn't possible.</div>
+            <Show when={(looksChanged(ed) || (soundChanged(ed) && !remakeSoundOk(ed.path))) && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original'}>
+              <div class="vx-hint">{looksChanged(ed) ? "Colour changes are applied by re-encoding, so a lossless copy isn't possible." : "This file type can't hold the changed sound in a lossless copy, so the video is re-encoded."}</div>
             </Show>
             <Show when={!gif() && !lossless()}>
               <div class="vx-row">
@@ -359,7 +363,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
               <div><span class="vx-label">Length</span><b class="num">{fmtTime(outLen(), true, outLen() >= 3600)}</b></div>
               <div><span class="vx-label">Picture</span><b class="num">{lossless() ? `${even(ed.W())} × ${even(ed.H())}` : `${outDims().w} × ${outDims().h}`}</b></div>
               <div><span class="vx-label">File size</span><b class="num">{sizeText()}</b></div>
-              <div><span class="vx-label">{gif() ? 'Frame rate' : 'Audio'}</span><b>{gif() ? `${Math.min(gifFps(), Math.round(ed.fps()))} fps` : ed.st()?.audio ? (d().mute ? 'Removed' : lossless() ? 'Original' : `AAC ${Math.round(audioBitrate() / 1000)} kbps`) : 'None'}</b></div>
+              <div><span class="vx-label">{gif() ? 'Frame rate' : 'Audio'}</span><b>{gif() ? `${Math.min(gifFps(), Math.round(ed.fps()))} fps` : ed.st()?.audio ? (d().mute ? 'Removed' : lossless() && !soundOnly() ? 'Original' : `${lossless() ? soundCodec() : 'AAC'} ${Math.round(audioBitrate() / 1000)} kbps`) : 'None'}</b></div>
             </div>
             <Show when={phase().k === 'error'}><div class="vx-hint err"><VxIcon name="alert" size={14} />{(phase() as { msg: string }).msg}</div></Show>
             <Show when={note()}><div class="vx-hint">{note()}</div></Show>

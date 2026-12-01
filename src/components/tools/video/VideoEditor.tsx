@@ -165,6 +165,7 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean; onD
     if (s?.kind === 'seg' && s.i >= ed.doc().segs.length) ed.setSel(null);
     if (s?.kind === 'ann' && !ed.annById(s.id)) ed.setSel(null);
     if (s?.kind === 'gap') ed.setSel(null);
+    if (s?.kind === 'aclip' && !ed.aclipById(s.id)) ed.setSel(null);
   };
   const openExport = () => { if (ed.ready()) { if (ed.playing()) ed.player.ctl('pause'); setExporting(true); } };
 
@@ -197,7 +198,7 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean; onD
     else if (k === 'End') ed.seek(Math.max(0, (e.shiftKey ? ed.dur() : ed.lastEnd()) - ed.frame()));
     else if (lk === 'i') ed.setIn();
     else if (lk === 'o') ed.setOut();
-    else if (lk === 's') ed.split();
+    else if (lk === 's') { const a = ed.selAClip(); if (a) ed.splitAClip(a.id); else ed.split(); }
     else if (k === 'Delete' || k === 'Backspace') { if (!ed.deleteSel()) handled = ed.sel() != null; }
     else if (lk === 't' && !e.shiftKey) ed.setTool('trim');
     else if (lk === 'c') ed.setTool('crop');

@@ -60,7 +60,22 @@ pub struct Api {
     pub terminate_destroy: unsafe extern "C" fn(Handle),
     pub get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
     pub free: unsafe extern "C" fn(*mut c_void),
+    /// mpv_stream_cb_add_ro (custom read-only protocols), if this libmpv has it.
+    pub stream_cb_add_ro: Option<unsafe extern "C" fn(Handle, *const c_char, *mut c_void, StreamOpenFn) -> i32>,
 }
+
+/// mpv_stream_cb_info: filled in by a protocol's open callback.
+#[repr(C)]
+pub struct StreamCbInfo {
+    pub cookie: *mut c_void,
+    pub read_fn: Option<unsafe extern "C" fn(*mut c_void, *mut c_char, u64) -> i64>,
+    pub seek_fn: Option<unsafe extern "C" fn(*mut c_void, i64) -> i64>,
+    pub size_fn: Option<unsafe extern "C" fn(*mut c_void) -> i64>,
+    pub close_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub cancel_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+}
+pub type StreamOpenFn = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut StreamCbInfo) -> i32;
+pub const ERR_LOADING_FAILED: i32 = -13;
 // SAFETY: plain function pointers into a DLL that stays loaded for the process lifetime.
 unsafe impl Send for Api {}
 unsafe impl Sync for Api {}
@@ -105,6 +120,7 @@ fn load() -> Option<Api> {
             terminate_destroy: f!("mpv_terminate_destroy"),
             get_property_string: f!("mpv_get_property_string"),
             free: f!("mpv_free"),
+            stream_cb_add_ro: sym("mpv_stream_cb_add_ro").map(|p| std::mem::transmute(p)),
         })
     }
 }
@@ -211,6 +227,20 @@ impl Mpv {
             (api.free)(p as *mut c_void);
             Some(s)
         }
+    }
+
+    /// Register a read-only protocol served by `open` (see audio.rs).
+    pub fn add_protocol(&self, name: &str, open: StreamOpenFn) -> AppResult<()> {
+        let api = api()?;
+        let Some(f) = api.stream_cb_add_ro else { return Err(AppError::unsupported("This libmpv can't play generated audio")) };
+        let Some(_live) = self.live() else { return Err(AppError::not_found("Player closed")) };
+        let n = cstr(name);
+        // SAFETY: initialized handle; mpv copies the name; `open` is a plain function.
+        let r = unsafe { f(self.h(), n.as_ptr(), std::ptr::null_mut(), open) };
+        if r < 0 {
+            return Err(AppError::io(format!("Audio: {}", err_text(r))));
+        }
+        Ok(())
     }
 
     pub fn observe(&self, id: u64, name: &str, fmt: i32) {

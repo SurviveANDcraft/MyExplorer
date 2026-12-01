@@ -78,7 +78,15 @@ export interface Doc {
   volume?: number;
   afadeIn?: number;
   afadeOut?: number;
+  /** Detached sound: its own clips (missing/null = linked: the sound follows the video clips). */
+  audio?: AClip[] | null;
+  /** Channel mapping and balance (-1 left .. 1 right) of the whole sound. */
+  channels?: Channels;
+  balance?: number;
 }
+/** A piece of detached sound: source seconds [a, b) playing from timeline second o. */
+export interface AClip { id: number; a: number; b: number; o: number; vol?: number; mute?: boolean }
+export type Channels = 'stereo' | 'mono' | 'left' | 'right' | 'swap';
 
 export const emptyDoc = (dur: number): Doc => ({
   segs: [{ a: 0, b: dur, id: 1 }], crop: null, aspect: 'original', rotate: 0, mute: false, speed: 1, anns: [],

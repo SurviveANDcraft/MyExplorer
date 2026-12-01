@@ -7,7 +7,9 @@
 //! - `export`: lossless cut or re-encode through the bundled FFmpeg.
 //! - `fx`: colour adjustment and redaction boxes (mpv shader for the preview, same maths for export).
 //! - `ovl`: the transparent editing layer window laid over the video.
+//! - `audio`: detached sound (audio clips mixed from the source), channel mapping.
 
+mod audio;
 mod export;
 mod fx;
 mod mpvapi;
@@ -38,6 +40,7 @@ pub fn release_all() {
     ovl::release();
     thumbs::cancel_all();
     export::cancel_all();
+    audio::release_all();
 }
 
 #[tauri::command]
@@ -80,6 +83,14 @@ pub fn vedit_set(id: u32, name: String, value: String) -> AppResult<()> {
 #[tauri::command]
 pub fn vedit_ranges(id: u32, ranges: Vec<[f64; 2]>, clip: usize) -> AppResult<()> {
     player::set_ranges(id, ranges.into_iter().map(|[a, b]| (a, b)).collect(), clip)
+}
+
+/// The sound: linked to the picture (clips null) or detached audio clips (source [a, b) at
+/// timeline second o, gain vol), the channel mapping and balance (see audio.rs).
+#[tauri::command]
+pub fn vedit_audio(id: u32, src: String, clips: Option<Vec<audio::MixClip>>, total: f64, channels: String, balance: f64) -> AppResult<()> {
+    let af = audio::pan(&channels, balance).map(|f| format!("lavfi=[{f}]")).unwrap_or_default();
+    player::set_audio(id, src, clips, total, af)
 }
 
 /// Seek to source time `t` within timeline clip `clip`.

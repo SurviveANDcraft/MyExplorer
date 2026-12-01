@@ -26,6 +26,7 @@ mod types;
 mod util;
 mod vedit;
 mod watch;
+mod waveform;
 
 use tauri::Manager;
 
@@ -164,6 +165,8 @@ fn main() {
             commands::image_undo_replace,
             commands::image_pick,
             vedit::vedit_open,
+            vedit::vedit_audio,
+            waveform::audio_peaks,
             vedit::vedit_fx,
             vedit::vedit_ovl,
             vedit::vedit_ovl_clip,
