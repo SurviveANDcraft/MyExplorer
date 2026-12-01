@@ -4,6 +4,8 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::OnceLock;
 
+use parking_lot::RwLock;
+
 use windows::Win32::Foundation::{FARPROC, HMODULE};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
 use windows_core::{PCSTR, PCWSTR};
@@ -124,8 +126,12 @@ pub fn err_text(code: i32) -> String {
     }
 }
 
-/// A libmpv handle owned by the editor. Commands are thread-safe per the libmpv API.
-pub struct Mpv(pub usize);
+/// A libmpv handle owned by the editor. Commands are thread-safe per the libmpv API. Calls made
+/// after destroy (an IPC call racing the close) do nothing instead of touching a freed core.
+pub struct Mpv {
+    h: usize,
+    gone: RwLock<bool>,
+}
 
 impl Mpv {
     /// Create and initialize with `opts` (set before initialize, as libmpv requires).
@@ -147,11 +153,11 @@ impl Mpv {
             unsafe { (api.terminate_destroy)(h) };
             return Err(AppError::io("Couldn't start the video engine"));
         }
-        Ok(Mpv(h as usize))
+        Ok(Mpv { h: h as usize, gone: RwLock::new(false) })
     }
 
-    pub fn h(&self) -> Handle {
-        self.0 as Handle
+    fn h(&self) -> Handle {
+        self.h as Handle
     }
 
     fn argv(args: &[&str]) -> (Vec<CString>, Vec<*const c_char>) {
@@ -163,6 +169,7 @@ impl Mpv {
 
     pub fn cmd(&self, args: &[&str]) -> AppResult<()> {
         let api = api()?;
+        let Some(_live) = self.live() else { return Err(AppError::not_found("Editor player closed")) };
         let (_keep, ptrs) = Self::argv(args);
         // SAFETY: null-terminated array of C strings that outlive the call.
         let r = unsafe { (api.command)(self.h(), ptrs.as_ptr()) };
@@ -175,6 +182,7 @@ impl Mpv {
     /// Fire-and-forget; mpv copies the arguments before returning.
     pub fn cmd_async(&self, args: &[&str]) {
         let Ok(api) = api() else { return };
+        let Some(_live) = self.live() else { return };
         let (_keep, ptrs) = Self::argv(args);
         // SAFETY: as above.
         unsafe { (api.command_async)(self.h(), 0, ptrs.as_ptr()) };
@@ -182,6 +190,7 @@ impl Mpv {
 
     pub fn set(&self, name: &str, value: &str) -> i32 {
         let Ok(api) = api() else { return -1 };
+        let Some(_live) = self.live() else { return -1 };
         let (n, v) = (cstr(name), cstr(value));
         // SAFETY: valid C strings for the duration of the call.
         unsafe { (api.set_property_string)(self.h(), n.as_ptr(), v.as_ptr()) }
@@ -190,6 +199,7 @@ impl Mpv {
     /// A property as text (None if unavailable).
     pub fn get(&self, name: &str) -> Option<String> {
         let api = api().ok()?;
+        let _live = self.live()?;
         let n = cstr(name);
         // SAFETY: valid C string; the returned buffer is owned by mpv and freed with mpv_free.
         unsafe {
@@ -205,6 +215,7 @@ impl Mpv {
 
     pub fn observe(&self, id: u64, name: &str, fmt: i32) {
         let Ok(api) = api() else { return };
+        let Some(_live) = self.live() else { return };
         let n = cstr(name);
         // SAFETY: initialized handle; mpv copies the name.
         unsafe { (api.observe_property)(self.h(), id, n.as_ptr(), fmt) };
@@ -218,14 +229,26 @@ impl Mpv {
     }
 
     pub fn wakeup(&self) {
+        let Some(_live) = self.live() else { return };
         if let Ok(api) = api() {
             // SAFETY: initialized handle.
             unsafe { (api.wakeup)(self.h()) };
         }
     }
 
-    /// Ends the core; call once, from the thread that owns the event loop, after it exits.
+    /// The handle, unless destroyed (held for the duration of a call).
+    fn live(&self) -> Option<parking_lot::RwLockReadGuard<'_, bool>> {
+        let g = self.gone.read();
+        (!*g).then_some(g)
+    }
+
+    /// Ends the core; call once, from the thread that owns the event loop, after it exits. Waits
+    /// for calls in progress on other threads; later ones do nothing.
     pub fn destroy(&self) {
+        let mut gone = self.gone.write();
+        if std::mem::replace(&mut *gone, true) {
+            return;
+        }
         if let Ok(api) = api() {
             // SAFETY: the caller guarantees no other use of the handle after this.
             unsafe { (api.terminate_destroy)(self.h()) };

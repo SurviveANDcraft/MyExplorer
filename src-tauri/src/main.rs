@@ -15,6 +15,7 @@ mod imgedit;
 mod index;
 mod integration;
 mod launch;
+mod media;
 mod predict;
 mod preview;
 mod shellmenu;
@@ -67,6 +68,12 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("pdf", |_ctx, req, responder| {
             let uri = req.uri().to_string();
             preview::pdf::POOL.spawn(move || responder.respond(preview::pdf::page_response(&uri)));
+        })
+        // A main page that starts loading (reload, park, navigation) owns no video any more.
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                media::release_all();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::list_dir,
@@ -202,6 +209,7 @@ fn main() {
             agent::start_gui();
             preview::warmup();
             anywhere::init(app.handle());
+            media::watch_main(app.handle());
             std::thread::spawn(|| {
                 let _ = &*fs::HOME;
                 predict::version();
@@ -214,6 +222,7 @@ fn main() {
     match app {
         Ok(app) => app.run(|_app, ev| {
             if let tauri::RunEvent::Exit = ev {
+                media::release_all();
                 predict::flush();
                 index::shutdown();
             }

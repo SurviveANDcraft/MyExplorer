@@ -37,6 +37,33 @@ fn ffmpeg() -> AppResult<Command> {
     Ok(c)
 }
 
+/// Start FFmpeg inside the kill-on-close job: it never outlives the app, and `cancel_all` ends it.
+fn spawn(c: &mut Command) -> std::io::Result<Child> {
+    let ch = c.spawn()?;
+    if let Some(job) = crate::media::FFMPEG.as_ref() {
+        job.adopt(&ch);
+    }
+    Ok(ch)
+}
+
+/// `Command::output`, with the process in the job.
+fn output(c: &mut Command) -> std::io::Result<std::process::Output> {
+    spawn(c)?.wait_with_output()
+}
+
+/// Kill every FFmpeg the editor started (its page is gone, or the app is ending).
+pub fn cancel_all() {
+    let ids: Vec<u64> = JOBS.lock().keys().copied().collect();
+    match crate::media::FFMPEG.as_ref() {
+        // Every FFmpeg at once: exports, samples, keyframe lookups, frames, the encoder probe.
+        Some(job) => {
+            CANCELLED.lock().extend(ids);
+            job.kill_all();
+        }
+        None => ids.into_iter().for_each(cancel),
+    }
+}
+
 // ── Encoder detection ───────────────────────────────────────────────────────
 
 #[derive(Serialize, Clone)]
@@ -56,8 +83,12 @@ pub fn engine() -> Engine {
     if let Some(e) = ENGINE.lock().clone() {
         return e;
     }
+    let epoch = crate::media::epoch();
     let e = probe_engine();
-    *ENGINE.lock() = Some(e.clone());
+    // A probe cut short (its FFmpeg killed by `cancel_all`) proves nothing: probe again next time.
+    if crate::media::epoch() == epoch {
+        *ENGINE.lock() = Some(e.clone());
+    }
     e
 }
 
@@ -79,7 +110,7 @@ fn probe_engine() -> Engine {
             .args(["-f", "null", "-"])
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if c.status().is_ok_and(|s| s.success()) {
+        if spawn(&mut c).and_then(|mut ch| ch.wait()).is_ok_and(|s| s.success()) {
             return Engine { available: true, encoder: enc.to_string(), label: label.to_string(), hardware: *hw };
         }
     }
@@ -111,11 +142,12 @@ fn keyframe_before(path: &str, t: f64) -> AppResult<f64> {
 
 /// The keyframe at or before `t`: (presentation time, decode time), source seconds.
 fn keyframe_ts(path: &str, t: f64) -> AppResult<(f64, f64)> {
-    let out = ffmpeg()?
-        .args(["-loglevel", "info", "-ss", &format!("{t:.6}"), "-i", path, "-map", "0:v:0", "-c", "copy", "-copyts", "-frames:v", "1", "-f", "framecrc", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()?;
+    let out = output(
+        ffmpeg()?
+            .args(["-loglevel", "info", "-ss", &format!("{t:.6}"), "-i", path, "-map", "0:v:0", "-c", "copy", "-copyts", "-frames:v", "1", "-f", "framecrc", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     // "Duration: 00:00:12.00, start: 0.000000, bitrate: …"
@@ -679,7 +711,7 @@ pub fn frame(mut s: Spec, t: f64, name: String) -> AppResult<String> {
         effect_inputs(&mut c, &s, &work, fps, 2.0 / fps)?;
         let (g, _) = graph(&s, "png");
         c.args(["-filter_complex", &g, "-map", "[vout]", "-an", "-frames:v", "1", "-update", "1"]).arg(&tmp);
-        let o = c.stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
+        let o = output(c.stdout(Stdio::null()).stderr(Stdio::piped()))?;
         if !o.status.success() || !tmp.is_file() {
             let e = String::from_utf8_lossy(&o.stderr);
             return Err(AppError::io(format!("Couldn't save the frame: {}", e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the export engine stopped").trim())));
@@ -735,6 +767,9 @@ fn export_once(s: Spec) -> AppResult<String> {
     }
     let job = s.job;
     CANCELLED.lock().remove(&job);
+    // Started for a page that is gone by the time it runs: stop (see media::release_all).
+    let ep = crate::media::epoch();
+    let dead = || CANCELLED.lock().contains(&job) || crate::media::epoch() != ep;
     let src_ext = Path::new(&s.src).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let gif = s.is_gif();
     let ext = if gif { "gif" } else if s.lossless && !src_ext.is_empty() { src_ext.as_str() } else { "mp4" };
@@ -804,10 +839,10 @@ fn export_once(s: Spec) -> AppResult<String> {
                 }
                 let log = work.join(format!("p{i}.log"));
                 pc.args(["-c", "copy", "-f", fmt_for(ext)]).arg(&f).stdout(Stdio::null()).stderr(std::fs::File::create(&log)?);
-                let ch = pc.spawn().map_err(|e| AppError::io(format!("Couldn't start the export: {e}")))?;
+                let ch = spawn(&mut pc).map_err(|e| AppError::io(format!("Couldn't start the export: {e}")))?;
                 let slot = Arc::new(Mutex::new(Some(ch)));
                 JOBS.lock().insert(job, slot.clone());
-                if CANCELLED.lock().contains(&job) {
+                if dead() {
                     if let Some(ch) = slot.lock().as_mut() {
                         let _ = ch.kill();
                     }
@@ -822,7 +857,7 @@ fn export_once(s: Spec) -> AppResult<String> {
                     }
                 };
                 JOBS.lock().remove(&job);
-                if CANCELLED.lock().remove(&job) {
+                if CANCELLED.lock().remove(&job) | (crate::media::epoch() != ep) {
                     cleanup(true);
                     return Err(AppError::cancelled());
                 }
@@ -907,12 +942,12 @@ fn export_once(s: Spec) -> AppResult<String> {
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-    let mut child = c.spawn().map_err(|e| AppError::io(format!("Couldn't start the export: {e}")))?;
+    let mut child = spawn(&mut c).map_err(|e| AppError::io(format!("Couldn't start the export: {e}")))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let slot = Arc::new(Mutex::new(Some(child)));
     JOBS.lock().insert(job, slot.clone());
-    if CANCELLED.lock().contains(&job) {
+    if dead() {
         if let Some(ch) = slot.lock().as_mut() {
             let _ = ch.kill();
         }
@@ -962,7 +997,7 @@ fn export_once(s: Spec) -> AppResult<String> {
     if let Some(t) = err_thread {
         let _ = t.join();
     }
-    let cancelled = CANCELLED.lock().remove(&job);
+    let cancelled = CANCELLED.lock().remove(&job) | (crate::media::epoch() != ep);
     if cancelled {
         cleanup(true);
         return Err(AppError::cancelled());

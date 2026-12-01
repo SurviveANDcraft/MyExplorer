@@ -209,10 +209,7 @@ pub fn place(hwnd: isize, x: i32, y: i32, w: i32, h: i32, visible: bool) {
 }
 
 pub fn hide(hwnd: isize) {
-    // SAFETY: hiding our own window asynchronously.
-    unsafe {
-        let _ = SetWindowPos(HWND(hwnd as *mut _), None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-    }
+    crate::preview::surface::hide(hwnd);
 }
 
 pub fn set_cursor(hwnd: isize, name: &str) {
