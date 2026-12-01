@@ -126,7 +126,7 @@ export function AnywhereSettings() {
           </div>
         </Field>
         <Show when={error()}>
-          <div class="kb-conflict blocked aw-error"><Icon name="alert" size={14} /><span>{error()}</span></div>
+          <div class="kb-conflict blocked aw-error" role="alert" ref={(el) => queueMicrotask(() => el.scrollIntoView({ block: 'nearest' }))}><Icon name="alert" size={14} /><span>{error()}</span></div>
         </Show>
         <Field sub label="Keep running in the notification area" hint="Closing the window leaves MyExplorer ready in the tray, so the shortcut keeps working">
           <Toggle label="Keep running in the notification area" value={settings.anywhereTray} disabled={busy()}

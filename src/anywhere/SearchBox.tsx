@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { batch, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { FileIcon } from '../components/FileIcon';
 import { invoke, listen, toAppError } from '../ipc/invoke';
 import { baseName, fmtCount, fmtDate, isDir, parentOf } from '../lib/fs';
@@ -37,6 +37,8 @@ export function SearchBox() {
   const [terms, setTerms] = createSignal<string[]>([]);
   const [meta, setMeta] = createSignal<Meta | null>(null);
   const [pending, setPending] = createSignal(false);
+  /** The query whose results are on screen (so "No matches" never shows for one still running). */
+  const [doneQ, setDoneQ] = createSignal('');
   const [recent, setRecent] = createSignal<Row[]>([]);
   const [hi, setHi] = createSignal(0);
   const [menu, setMenu] = createSignal<{ x: number; y: number; row: Row } | null>(null);
@@ -62,21 +64,29 @@ export function SearchBox() {
     } catch { setRecent([]); }
   }
 
+  let busyTimer = 0;
+  const settle = () => { clearTimeout(busyTimer); setPending(false); };
   function run(text: string, keepHi = false) {
     const query = text.trim();
     const id = ++reqId;
-    if (!query) { setPending(false); setHits([]); setMeta(null); if (!keepHi) setHi(0); void loadRecent(); return; }
-    setPending(true);
+    if (!query) { settle(); setHits([]); setMeta(null); setDoneQ(''); if (!keepHi) { setHi(0); list.scrollTop = 0; } void loadRecent(); return; }
+    // No busy mark for the usual ~10 ms answer, only if it takes noticeably long.
+    clearTimeout(busyTimer);
+    busyTimer = window.setTimeout(() => setPending(true), 150);
     invoke('search', { reqId: id, query, options: { scope: null, limit: LIMIT, offset: 0, includeHidden: showHidden() } }).then((r) => {
       if (r.reqId !== id || id !== reqId) return;
-      setHits(r.hits.map((h) => ({ path: h.path, name: h.name, flags: h.flags, modified: h.modified, known: true })));
-      setTerms(r.terms);
-      setMeta({ total: r.total, tookMs: r.tookMs, partial: r.partial });
-      setPending(false);
-      if (!keepHi || hi() >= r.hits.length) setHi(0);
+      batch(() => {
+        setHits(r.hits.map((h) => ({ path: h.path, name: h.name, flags: h.flags, modified: h.modified, known: true })));
+        setTerms(r.terms);
+        setMeta({ total: r.total, tookMs: r.tookMs, partial: r.partial });
+        setDoneQ(query);
+        settle();
+        if (!keepHi || hi() >= r.hits.length) setHi(0);
+      });
+      if (!keepHi) list.scrollTop = 0;
     }, (e) => {
       if (id !== reqId) return;
-      setPending(false);
+      settle();
       flash(toAppError(e).message, true);
     });
   }
@@ -123,7 +133,7 @@ export function SearchBox() {
     if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); move(k === 'ArrowDown' ? 1 : -1); return; }
     if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); move(k === 'PageDown' ? PAGE : -PAGE); return; }
     if (k === 'Enter') { e.preventDefault(); if (ctrl) reveal(current()); else void open(current()); return; }
-    if (ctrl && (e.code === 'KeyC')) {
+    if (ctrl && (e.code === 'KeyC' || k.toLowerCase() === 'c')) {
       const userSelection = input.selectionStart !== input.selectionEnd && !autoSelected && document.activeElement === input;
       if (e.shiftKey || !userSelection) { e.preventDefault(); void copyPath(current()); }
       return;
@@ -205,7 +215,7 @@ export function SearchBox() {
             </div>
           );
         }}</For>
-        <Show when={!rows().length && !pending()}>
+        <Show when={!rows().length && (!searching() || doneQ() === q().trim())}>
           <div class="sx-empty">
             <Show when={searching()} fallback={<>
               <div class="sx-empty-title">Search every file on this PC</div>
