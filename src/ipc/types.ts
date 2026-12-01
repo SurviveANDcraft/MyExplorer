@@ -200,6 +200,13 @@ export interface MainBoot { parked: boolean; launch: LaunchReq | null }
 /** Look of the search box, pushed from the main window. */
 export interface AnywherePrefs { dark: boolean; accent: string; onAccent: string; speed: number; showHidden: boolean }
 
+export interface AudioPeaks {
+  duration: number;        // seconds
+  channels: number;        // channels returned (1 or 2; more than 2 are mixed down to 2)
+  perSecond: number;       // buckets per second actually used (may be lower than asked for long files)
+  peaks: number[][];       // peaks[channel][bucket], 0..1
+}
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 export interface Commands {
   // filesystem — read
@@ -223,6 +230,10 @@ export interface Commands {
   video_info(a: { id: number }): Record<string, string>;
   /** Word / PowerPoint document → path of a cached PDF of it (Office converts it on first view). */
   office_pdf(a: { path: string }): string;
+  /** Peak amplitude per time bucket, per channel. Cached; rejects 'unsupported' for cloud placeholders or files without audio. */
+  audio_peaks(a: { path: string; perSecond: number }): AudioPeaks;
+  /** This caller no longer needs that waveform: its decode stops when nobody else waits (the pending call rejects 'cancelled'). */
+  audio_peaks_cancel(a: { path: string; perSecond: number }): void;
   /** Recursive total of everything inside a folder. null = superseded by a newer request. */
   dir_size(a: { path: string }): DirSize | null;
   /** Abort the in-flight dir_size, if any. */

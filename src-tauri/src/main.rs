@@ -26,6 +26,7 @@ mod types;
 mod util;
 mod vedit;
 mod watch;
+mod waveform;
 
 use tauri::Manager;
 
@@ -190,6 +191,8 @@ fn main() {
             vedit::vedit_osd,
             vedit::vedit_cursor,
             vedit::vedit_clip,
+            waveform::audio_peaks,
+            waveform::audio_peaks_cancel,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());
