@@ -43,6 +43,7 @@ export function Layer() {
   const [cropL, setCropL] = createSignal<Rect | null | undefined>(undefined);
   const [selL, setSelL] = createSignal<number | null | undefined>(undefined);
   const [pos, setPos] = createSignal(0);
+  const [paused, setPaused] = createSignal(true);
   const [guides, setGuides] = createSignal<{ x: number[]; y: number[] }>({ x: [], y: [] });
   const [hover, setHover] = createSignal<number | null>(null);
   const [dragging, setDragging] = createSignal<string | null>(null);
@@ -84,14 +85,16 @@ export function Layer() {
         });
         sched();
       }),
-      listen<OvlPos>('vxo:pos', (e) => { if (paused) { setPos(e.payload.pos); sched(); } }),
-      listen<{ id: number; pos: number; paused: boolean; speed: number }>('vedit:state', (e) => {
+      listen<OvlPos>('vxo:pos', (e) => { if (paused()) { setPos(e.payload.pos); sched(); } }),
+      listen<{ id: number; pos: number; paused: boolean; speed: number; fps: number; clip: number }>('vedit:state', (e) => {
         const p = e.payload;
         if (p.id !== S()?.player) return;
-        paused = p.paused;
+        setPaused(p.paused);
         speed = p.speed || 1;
+        fps = p.fps > 1 ? p.fps : 30;
+        clip = p.clip;
         base = p.pos; baseAt = performance.now();
-        if (paused) { setPos(p.pos); sched(); }
+        if (p.paused) { setPos(p.pos); sched(); }
       }),
     ];
     send({ t: 'ready' });
@@ -108,12 +111,19 @@ export function Layer() {
   });
 
   // ── Playhead clock (extrapolated while playing) ────────────────────────────
-  let paused = true, speed = 1, base = 0, baseAt = 0;
+  // Whole frames only, and never past the clip being played: at a cut the next report (the next
+  // clip's first frame) arrives after a seek, and footage beyond the cut must not flash meanwhile.
+  let speed = 1, fps = 30, clip = 0, base = 0, baseAt = 0;
   let clock = 0;
   const tick = () => {
     clock = requestAnimationFrame(tick);
-    if (paused) return;
-    const t = base + ((performance.now() - baseAt) / 1000) * speed;
+    if (paused()) return;
+    let t = base + Math.floor(((performance.now() - baseAt) / 1000) * speed * fps + 1e-3) / fps;
+    const r = S()?.clips?.[clip];
+    // Mid-jump the report already names the next clip but the old frame is still on screen: hold it.
+    if (r && (base < r[0] - 1e-3 || base >= r[1])) t = base;
+    else if (r) t = Math.max(r[0], Math.min(t, r[1] - 1e-3));
+    if (t === pos()) return;
     setPos(t);
     sched();
   };
@@ -132,7 +142,7 @@ export function Layer() {
     const cw = Math.round(vw().w * d), ch = Math.round(vw().h * d);
     if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; lastKey = ''; }
     const t = pos();
-    const shown = !s || s.bare || !s.view.w ? [] : anns().map((a) => [a, annAlpha(a, t, a.id === sel())] as const).filter(([a, al]) => al > 0.001 && a.kind !== 'blur');
+    const shown = !s || s.bare || !s.view.w ? [] : anns().map((a) => [a, annAlpha(a, t)] as const).filter(([a, al]) => al > 0.001 && a.kind !== 'blur');
     // During playback most frames change nothing: skip them.
     const key = s ? `${s.rev}|${local() ? Math.random() : ''}|${sel()}|${cw}x${ch}|${shown.map(([a, al]) => `${a.id}:${al.toFixed(3)}`).join(',')}` : '';
     if (key === lastKey) return;
@@ -153,7 +163,12 @@ export function Layer() {
   createEffect(() => { anns(); S(); sel(); vw(); dpr(); sched(); });
 
   // ── Hit testing ────────────────────────────────────────────────────────────
-  const visibleNow = () => anns().filter((a) => annAlpha(a, pos(), a.id === sel()) > 0 || a.id === sel());
+  const inRange = (a: Ann, t = pos()) => t >= a.start - 1e-4 && t < a.end - 1e-4;
+  /** What can be clicked: what's in the picture now, plus the selection while paused (it stays
+   *  editable outside its time range, shown as an outline only). */
+  const visibleNow = () => anns().filter((a) => inRange(a) || (a.id === sel() && paused()));
+  /** The selection's chrome: hidden while playing outside its time range. */
+  const selShown = () => { const a = selAnn(); return a && (paused() || inRange(a)) ? a : undefined; };
   function hit(x: number, y: number): Ann | null {
     const g = geo()!;
     const tol = 6 / g.k;
@@ -480,19 +495,31 @@ export function Layer() {
           <>
             <For each={blurMarks()}>{(a) => <div class="L-blur" classList={{ ellipse: st(a).shape === 'ellipse' }} style={R(box(a))} />}</For>
             <Show when={hover() != null && annById(hover())}>{(a) => <div class="L-hover" style={R(box(a()))} />}</Show>
-            <Show when={S()?.tool !== 'crop' && selAnn()} keyed={false}>
-              {(a) => (
-                <Show when={a().kind === 'arrow'} fallback={
-                  <div class="L-sel" classList={{ editing: S()?.editing === a().id, small: Math.min(Math.abs(a().w), Math.abs(a().h)) * g().k < 30 }} style={R(box(a()))}>
-                    <Show when={S()?.editing !== a().id}>
-                      <For each={GRIPS}>{(h) => <div class={`L-grip L-g-${h}`} data-grip={h} style={{ cursor: CURSOR[h] }} />}</For>
+            <Show when={S()?.tool !== 'crop' && selShown()} keyed={false}>
+              {(a) => {
+                const off = () => !inRange(a());
+                return (
+                  <>
+                    <Show when={a().kind === 'arrow'} fallback={
+                      <div class="L-sel" classList={{ editing: S()?.editing === a().id, off: off(), small: Math.min(Math.abs(a().w), Math.abs(a().h)) * g().k < 30 }} style={R(box(a()))}>
+                        <Show when={S()?.editing !== a().id}>
+                          <For each={GRIPS}>{(h) => <div class={`L-grip L-g-${h}`} data-grip={h} style={{ cursor: CURSOR[h] }} />}</For>
+                        </Show>
+                      </div>
+                    }>
+                      <Show when={off()}>
+                        <svg class="L-offline" width="100%" height="100%"><line x1={g().X(a().x)} y1={g().Y(a().y)} x2={g().X(a().x + a().w)} y2={g().Y(a().y + a().h)} /></svg>
+                      </Show>
+                      <div class="L-grip L-pt" data-grip="p1" style={{ left: `${g().X(a().x)}px`, top: `${g().Y(a().y)}px` }} />
+                      <div class="L-grip L-pt" data-grip="p2" style={{ left: `${g().X(a().x + a().w)}px`, top: `${g().Y(a().y + a().h)}px` }} />
                     </Show>
-                  </div>
-                }>
-                  <div class="L-grip L-pt" data-grip="p1" style={{ left: `${g().X(a().x)}px`, top: `${g().Y(a().y)}px` }} />
-                  <div class="L-grip L-pt" data-grip="p2" style={{ left: `${g().X(a().x + a().w)}px`, top: `${g().Y(a().y + a().h)}px` }} />
-                </Show>
-              )}
+                    {/* Outside its time range: still editable, but not in the picture at this frame. */}
+                    <Show when={off()}>
+                      <div class="L-offtag" style={{ left: `${g().X(box(a()).x)}px`, top: `${g().Y(box(a()).y)}px` }}>Not visible at this time</div>
+                    </Show>
+                  </>
+                );
+              }}
             </Show>
             <Show when={editingAnn()}>
               {(a) => {

@@ -516,5 +516,5 @@ export interface VideoGrade { exposure: number; contrast: number; saturation: nu
 export interface VideoFxSpec {
   grade: VideoGrade; vignette: number; sharpen: number;
   view: [number, number, number, number]; rot: number; sw: number; sh: number; cx: number; cy: number;
-  boxes: { start: number; end: number; always: boolean; v: number[] }[];
+  boxes: { start: number; end: number; v: number[] }[];
 }

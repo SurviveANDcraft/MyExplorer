@@ -46,6 +46,7 @@ export function useLayer(ed: Editor, geom: () => { box: { x: number; y: number; 
       anns: ed.doc().anns, crop: ed.doc().crop, aspect: ed.doc().aspect,
       ratio: ed.doc().aspect === 'free' || ed.doc().aspect === 'original' ? null : aspectRatio(ed.doc().aspect, ed.W(), ed.H()),
       tpl, accent: accent(), bare: false,
+      clips: ed.clips().map((c) => [c.a, c.b] as [number, number]), fps: ed.fps(),
     };
   };
   const send = () => {
@@ -56,7 +57,7 @@ export function useLayer(ed: Editor, geom: () => { box: { x: number; y: number; 
   const queue = () => { if (!raf) raf = requestAnimationFrame(send); };
   createEffect(() => {
     // Everything the layer shows.
-    ed.doc(); ed.sel(); ed.placing(); ed.tool(); ed.editingText(); ed.caret(); ed.view(); geom(); ed.player.id(); ed.defaults();
+    ed.doc(); ed.sel(); ed.placing(); ed.tool(); ed.editingText(); ed.caret(); ed.view(); geom(); ed.player.id(); ed.defaults(); ed.fps();
     queue();
   });
   onCleanup(() => cancelAnimationFrame(raf));

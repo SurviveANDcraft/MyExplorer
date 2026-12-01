@@ -95,7 +95,6 @@ struct Overlay {
     h: i32,
     start: f64,
     end: f64,
-    always: bool,
     buf: Arc<Vec<u8>>,
 }
 #[derive(Default)]
@@ -189,6 +188,39 @@ impl EdPlayer {
         if pos >= b - half {
             // Already past it (e.g. a slow report): rest on the clip's last frame.
             self.mpv.cmd_async(&["seek", &format!("{}", (b - frame).max(0.0)), "absolute+exact"]);
+        }
+    }
+}
+
+impl EdPlayer {
+    /// Source time of the frame mpv renders next. Paused, that's the frame on screen. Playing,
+    /// mpv reports a frame's time as it hands it to the renderer, which draws it straight away:
+    /// a change made in response lands on the following frame. So while playing this looks one
+    /// frame ahead, through the timeline (the next clip's first frame after a clip's last one),
+    /// and time-ranged things switch on exactly the frame they start and end on.
+    fn render_time(&self) -> f64 {
+        let (pos, paused, fps) = {
+            let s = self.state.lock();
+            (s.pos, s.paused, s.fps)
+        };
+        if paused {
+            return pos;
+        }
+        let frame = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
+        let half = frame / 2.0;
+        let k = self.plan.lock();
+        if let Some((t, _)) = k.jumping {
+            return t;
+        }
+        let next = pos + frame;
+        let Some(&(_, b)) = k.ranges.get(k.cur) else { return next };
+        if next < b - half {
+            return next;
+        }
+        match k.ranges.get(k.cur + 1) {
+            Some(&(na, _)) => na,
+            // The end: playback stops on this frame.
+            None => pos,
         }
     }
 }
@@ -296,6 +328,7 @@ fn event_loop(p: Arc<EdPlayer>) {
                 let name = prop_name(prop);
                 let mut force = true;
                 let mut new_pos = None;
+                let mut retime = false;
                 {
                     let mut s = p.state.lock();
                     match name.as_str() {
@@ -305,7 +338,10 @@ fn event_loop(p: Arc<EdPlayer>) {
                             force = false;
                         }
                         "duration" => s.dur = prop_f64(prop).unwrap_or(0.0),
-                        "pause" => s.paused = prop_flag(prop),
+                        "pause" => {
+                            s.paused = prop_flag(prop);
+                            retime = true;
+                        }
                         "eof-reached" => s.ended = prop_flag(prop),
                         "video-params/w" => s.width = prop_i64(prop).unwrap_or(0),
                         "video-params/h" => s.height = prop_i64(prop).unwrap_or(0),
@@ -320,9 +356,15 @@ fn event_loop(p: Arc<EdPlayer>) {
                 }
                 if let Some(pos) = new_pos {
                     p.follow_plan(pos);
-                    p.sync_overlays(pos);
+                    retime = true;
+                }
+                if retime {
+                    // Time-ranged picture parts (redaction boxes, annotation bitmaps) follow the
+                    // frame that renders next.
+                    let t = p.render_time();
+                    p.sync_overlays(t);
                     let id = p.state.lock().id;
-                    super::fx::on_time(id, pos);
+                    super::fx::on_time(id, t);
                 }
                 {
                     let k = p.plan.lock();
@@ -499,7 +541,7 @@ impl EdPlayer {
         let mut want: HashMap<u32, (i32, i32, usize)> = HashMap::new();
         let hidden = self.suppress.load(Ordering::Relaxed);
         for v in o.list.iter().filter(|_| !hidden) {
-            if v.always || (pos >= v.start - 1e-4 && pos < v.end - 1e-4) {
+            if pos >= v.start - 1e-4 && pos < v.end - 1e-4 {
                 want.insert(v.slot, (v.x, v.y, v.buf.as_ptr() as usize));
             }
         }
@@ -544,8 +586,6 @@ pub struct OverlayItem {
     start: f64,
     end: f64,
     #[serde(default)]
-    always: bool,
-    #[serde(default)]
     off: usize,
     #[serde(default)]
     keep: bool,
@@ -581,11 +621,11 @@ pub fn set_overlays(id: u32, items: Vec<OverlayItem>, rgba: &[u8]) -> AppResult<
             }
             Arc::new(out)
         };
-        list.push(Overlay { slot: it.slot, x: it.x, y: it.y, w: it.w, h: it.h, start: it.start, end: it.end, always: it.always, buf });
+        list.push(Overlay { slot: it.slot, x: it.x, y: it.y, w: it.w, h: it.h, start: it.start, end: it.end, buf });
     }
-    let pos = p.state.lock().pos;
+    let t = p.render_time();
     let prev = std::mem::replace(&mut p.ovl.lock().list, list);
-    p.sync_overlays(pos);
+    p.sync_overlays(t);
     // Old buffers are released only now, after mpv switched to the new ones.
     drop(prev);
     Ok(())
@@ -616,8 +656,8 @@ pub fn clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
 pub fn set_suppress(id: u32, on: bool) {
     let Ok(p) = get(id) else { return };
     if p.suppress.swap(on, Ordering::SeqCst) != on {
-        let pos = p.state.lock().pos;
-        p.sync_overlays(pos);
+        let t = p.render_time();
+        p.sync_overlays(t);
     }
 }
 

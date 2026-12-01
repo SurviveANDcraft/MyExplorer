@@ -151,7 +151,6 @@ export function createEditor(path: string) {
     const off = compare();
     const v = view();
     const o = cropOrigin();
-    const selId = tool() === 'annotate' ? (sel() as { kind: string; id?: number } | null)?.id : undefined;
     return {
       grade: off ? grade({ ...adj, exposure: 0, contrast: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0 }) : grade(adj),
       vignette: off ? 0 : adj.vignette / 100,
@@ -160,7 +159,7 @@ export function createEditor(path: string) {
       rot: Math.round(((s.rotate + doc().rotate) % 360) / 90),
       sw: s.width, sh: s.height, cx: o.x, cy: o.y,
       boxes: doc().anns.filter((a) => a.kind === 'blur' && Math.abs(a.w) > 2 && Math.abs(a.h) > 2)
-        .map((a) => ({ start: a.start, end: a.end, always: a.id === selId, v: fxBox(a, W(), H()) })),
+        .map((a) => ({ start: a.start, end: a.end, v: fxBox(a, W(), H()) })),
     };
   });
   // One update in flight at a time, latest wins: mpv applies a change at its next frame, so
