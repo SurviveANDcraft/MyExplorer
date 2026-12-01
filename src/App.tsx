@@ -23,6 +23,7 @@ import { updateDialogOpen } from './state/updater';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TitleBar } from './components/TitleBar';
+import { Transfers } from './components/Transfers';
 
 export default function App() {
   onMount(() => {
@@ -85,6 +86,7 @@ export default function App() {
       <DragGhost />
       <TabLiftGhost />
       <Toasts />
+      <Transfers />
     </div>
   );
 }
