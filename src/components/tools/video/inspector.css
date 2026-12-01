@@ -56,7 +56,7 @@
 .vxi-picker { position: absolute; width: 0; height: 0; opacity: 0; pointer-events: none; }
 
 /* Looks */
-.vxi-looks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vxi-looks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
 .vxi-look {
   height: 30px; border-radius: var(--r-row); font-size: var(--fs-sm); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line);
   transition: background-color var(--t-press) var(--ease-in), box-shadow var(--t-press) var(--ease-in);
@@ -72,11 +72,11 @@
 .vxi-time { height: 26px; padding: 0 7px; border-radius: var(--r-row); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); font-size: var(--fs-sm); }
 .vxi-time:hover { box-shadow: inset 0 0 0 1px var(--accent); }
 .vxi-dash { color: var(--text-3); }
-.vxi-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.vxi-nums { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
 .vxi-num { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 9px; border-radius: var(--r-row); background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); }
 .vxi-num span { color: var(--text-3); font-size: var(--fs-sm); width: 10px; }
 .vxi-num input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); user-select: text; }
-.vxi-num input::-webkit-inner-spin-button { opacity: 0.5; }
+.vxi-num input::-webkit-inner-spin-button, .vxi-num input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .vxi-num:focus-within { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .vxi-btns { display: flex; gap: 6px; }
 .vxi-btns .vx-opt { background: var(--control); box-shadow: inset 0 0 0 1px var(--control-line); }

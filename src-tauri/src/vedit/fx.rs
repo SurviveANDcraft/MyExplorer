@@ -389,6 +389,10 @@ fn opts(s: &FxSpec, pos: f64) -> String {
 }
 
 fn push(id: u32, pos: f64) {
+    // Page updates and playback ticks come from different threads: compute and send in one go, so
+    // an older state can never land after a newer one.
+    static SEND: Mutex<()> = Mutex::new(());
+    let _g = SEND.lock();
     let s = {
         let mut st = STATE.lock();
         let Some(e) = st.get_mut(&id) else { return };

@@ -153,7 +153,9 @@ export function useMpvOverlays(ed: Editor, geom: () => Geom, extra: () => { cove
       const w = x1 - x0, h = y1 - y0;
       if (w <= 0 || h <= 0) continue;
       const clipped = x0 > Math.floor(ux) || y0 > Math.floor(uy) || x1 < Math.ceil(ux + uw) || y1 < Math.ceil(uy + uh);
-      const key = JSON.stringify([a.kind, a.color, a.size, a.text, a.w, a.h, k, w, h, clipped ? [ux - x0, uy - y0] : 0]);
+      // Everything that changes its pixels (any style field), not where it is or when.
+      const { id: _i, x: _x, y: _y, start: _s, end: _e, ...look } = a;
+      const key = JSON.stringify([look, k, w, h, clipped ? [ux - x0, uy - y0] : 0]);
       const keep = keys.get(slot) === key;
       const item = { slot, x: x0, y: y0, w, h, start: a.start, end: a.end, always: a.id === always, off, keep };
       if (!keep) {

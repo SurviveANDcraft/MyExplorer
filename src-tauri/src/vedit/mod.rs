@@ -183,7 +183,8 @@ pub fn vedit_clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
 }
 /// Colour, vignette, sharpening and redaction boxes for the preview (see fx.rs).
 #[tauri::command]
-pub fn vedit_fx(id: u32, spec: fx::FxSpec, pos: f64) {
+pub async fn vedit_fx(id: u32, spec: fx::FxSpec, pos: f64) {
+    // Off the UI thread: mpv may take a few ms to accept the change while it renders.
     fx::set(id, spec, pos)
 }
 

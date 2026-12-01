@@ -120,6 +120,8 @@ export function useLayer(ed: Editor, geom: () => { box: { x: number; y: number; 
         break;
       }
       case 'select':
+        // Clicking a shape on the video from another tool goes straight to editing it.
+        if (m.id != null && ed.tool() !== 'annotate') ed.setTool('annotate');
         ed.setSel(m.id == null ? null : { kind: 'ann', id: m.id });
         break;
       case 'edit':

@@ -3,7 +3,7 @@
 import { invoke } from '../../../ipc/invoke';
 import type { VideoExportSpec } from '../../../ipc/types';
 import type { Editor } from './editor';
-import { fmtTime } from './model';
+import { ADJUST0, fmtTime } from './model';
 import { annPng } from './render';
 import { adjustActive, adjustOf, blurAmount, blurKind, featherPx, grade, rgb, st } from './style';
 
@@ -27,16 +27,15 @@ export async function lookSpec(ed: Editor, s: number): Promise<Pick<VideoExportS
     }
   }
   const adj = adjustOf(d);
-  let fx: VideoExportSpec['fx'];
-  if (adjustActive(adj)) {
-    const id = ed.player.id();
-    // Convert to RGB exactly as the player did.
-    const [colormatrix, colorlevels] = id == null ? [null, null] : await Promise.all([
-      invoke('vedit_get', { id, name: 'video-params/colormatrix' }).catch(() => null),
-      invoke('vedit_get', { id, name: 'video-params/colorlevels' }).catch(() => null),
-    ]);
-    fx = { grade: grade(adj), vignette: adj.vignette / 100, sharpen: adj.sharpen / 100, colormatrix, colorlevels };
-  }
+  // Every RGB <-> YUV conversion in the export uses the matrix the player decoded with, so colours
+  // (graded or annotation colours) come out as previewed.
+  const id = ed.player.id();
+  const [colormatrix, colorlevels] = id == null ? [null, null] : await Promise.all([
+    invoke('vedit_get', { id, name: 'video-params/colormatrix' }).catch(() => null),
+    invoke('vedit_get', { id, name: 'video-params/colorlevels' }).catch(() => null),
+  ]);
+  const on = adjustActive(adj);
+  const fx: VideoExportSpec['fx'] = { grade: grade(on ? adj : ADJUST0), vignette: on ? adj.vignette / 100 : 0, sharpen: on ? adj.sharpen / 100 : 0, colormatrix, colorlevels };
   const vol = d.volume ?? 1;
   return { overlays, blurs, fx, volume: Math.abs(vol - 1) > 1e-3 ? vol : null, afadeIn: d.afadeIn ?? 0, afadeOut: d.afadeOut ?? 0 };
 }
@@ -60,6 +59,8 @@ export async function saveFrame(ed: Editor): Promise<string> {
     width: w - (w % 2), height: h - (h % 2), mute: true, audio: false, speed: 1, fps: ed.fps(), bitrate: 0, ...look,
   };
   const stem = ed.path.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '');
-  const name = `${stem} (frame ${fmtTime(t, true).replace(/:/g, '.')})`;
+  // "clip (frame 0m10.83s)": a valid file name that still reads as a time.
+  const parts = fmtTime(t, true).split(':');
+  const name = `${stem} (frame ${parts.length > 2 ? `${Number(parts[0])}h` : ''}${Number(parts[parts.length - 2])}m${parts[parts.length - 1]}s)`;
   return invoke('vedit_frame', { spec, t, name });
 }

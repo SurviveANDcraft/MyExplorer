@@ -56,6 +56,8 @@ export function Layer() {
   const crop = () => (cropL() !== undefined ? cropL()! : S()?.crop ?? null);
   const annById = (id: number | null) => (id == null ? undefined : anns().find((a) => a.id === id));
   const selAnn = () => annById(sel());
+  // Read by tests and the frame-timing harness.
+  (window as unknown as { __vx: unknown }).__vx = { S, anns, sel, crop, local };
 
   // ── Geometry: picture px ↔ CSS px ────────────────────────────────────────
   const geo = createMemo(() => {
@@ -168,12 +170,15 @@ export function Layer() {
   let gesture: Gesture | null = null;
   let root!: HTMLDivElement;
   const pend = new Map<number, Partial<Ann>>();
+  let creating: number | null = null;
   let flushRaf = 0;
   const flush = () => { flushRaf = 0; for (const [id, patch] of pend) send({ t: 'live', id, patch }); pend.clear(); };
   /** Apply locally now; tell the page on the next frame (latest wins). */
   function patch(id: number, p: Partial<Ann>) {
     const cur = local() ?? S()?.anns ?? [];
     setLocal(cur.map((a) => (a.id === id ? { ...a, ...p } : a)));
+    // A shape being drawn reaches the page once, finished (see startCreate).
+    if (id === creating) return;
     pend.set(id, { ...(pend.get(id) ?? {}), ...p });
     if (!flushRaf) flushRaf = requestAnimationFrame(flush);
   }
@@ -317,13 +322,18 @@ export function Layer() {
           const sz = Math.min(s.view.w, s.view.h);
           patch(id, kind === 'arrow' ? { x: p0.x - sz * 0.12, y: p0.y + sz * 0.08, w: sz * 0.12, h: -sz * 0.08 } : { x: p0.x - sz * 0.1, y: p0.y - sz * 0.07, w: sz * 0.2, h: sz * 0.14 });
         }
+        // Added to the document only now: it changes the page's layout (the timeline gets a row),
+        // which must not happen under the pointer mid-drag.
+        creating = null;
+        const done = annById(id);
+        if (done) send({ t: 'create', ann: done });
         finish();
         send({ t: 'placed' });
       },
     });
+    creating = id;
     setLocal([...(local() ?? []), a]);
     setSelL(id);
-    send({ t: 'create', ann: a });
   }
 
   // ── Crop ───────────────────────────────────────────────────────────────────

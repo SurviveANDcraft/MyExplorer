@@ -137,9 +137,32 @@ export function createEditor(path: string) {
         .map((a) => ({ start: a.start, end: a.end, always: a.id === selId, v: fxBox(a, W(), H()) })),
     };
   });
-  createEffect(on(fxSpec, (spec) => {
+  // One update in flight at a time, latest wins: mpv applies a change at its next frame, so
+  // queueing more than that only adds lag while dragging.
+  let fxBusy = false, fxNext: ReturnType<typeof fxSpec> = null;
+  const sendFx = (spec: NonNullable<ReturnType<typeof fxSpec>>) => {
     const id = player.id();
-    if (spec && id != null) invoke('vedit_fx', { id, spec, pos: untrack(pos) }).catch(() => {});
+    if (id == null) { fxLast = ''; return; }
+    fxBusy = true;
+    const t0 = performance.now();
+    invoke('vedit_fx', { id, spec, pos: untrack(pos) }).catch(() => {}).finally(() => {
+      // Dev builds keep the round trips for the frame-timing harness.
+      if (import.meta.env.DEV) ((window as unknown as { __vxFx?: number[][] }).__vxFx ??= []).push([t0, performance.now() - t0]);
+      fxBusy = false;
+      const n = fxNext;
+      fxNext = null;
+      if (n) sendFx(n);
+    });
+  };
+  let fxLast = '';
+  createEffect(on(fxSpec, (spec) => {
+    if (!spec) return;
+    // Most document edits (trims, text) don't touch the picture effects.
+    const key = JSON.stringify(spec);
+    if (key === fxLast) return;
+    fxLast = key;
+    if (fxBusy) fxNext = spec;
+    else sendFx(spec);
   }));
   const adjust = () => adjustOf(doc());
   function setAdjust(p: Partial<Adjust>, asLive = false, look?: Doc['look']) {

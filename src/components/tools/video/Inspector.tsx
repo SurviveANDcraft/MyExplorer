@@ -33,7 +33,7 @@ function Slider(p: {
       </span>
       <input type="range" min={p.min} max={p.max} step={p.step ?? 1} value={p.value}
         style={{ '--a': `${fill()[0]}%`, '--b': `${fill()[1]}%` }}
-        onPointerDown={start} onInput={(e) => { start(); p.set(+e.currentTarget.value, true); }} onChange={end} onPointerUp={end} onKeyUp={end} />
+        onPointerDown={start} onInput={(e) => { start(); p.set(+e.currentTarget.value, true); }} onChange={end} onPointerUp={(e) => { end(); e.currentTarget.blur(); }} onKeyUp={end} />
     </label>
   );
 }
@@ -103,8 +103,9 @@ export function Inspector(p: { ed: Editor; onSaveFrame: () => void }) {
   const ed = p.ed;
   return (
     <aside class="vxi" aria-label="Properties">
-      <Show when={ed.selAnn()} keyed fallback={<VideoProps ed={ed} onSaveFrame={p.onSaveFrame} />}>
-        {(a) => <AnnProps ed={ed} id={a.id} />}
+      {/* Keyed by id: edits replace the annotation object, the panel (and a slider mid-drag) stays. */}
+      <Show when={ed.selAnn()?.id} keyed fallback={<VideoProps ed={ed} onSaveFrame={p.onSaveFrame} />}>
+        {(id) => <AnnProps ed={ed} id={id} />}
       </Show>
     </aside>
   );
@@ -271,7 +272,7 @@ function VideoProps(p: { ed: Editor; onSaveFrame: () => void }) {
       <Section title="Adjust" id="adjust" right={
         <span class="vxi-sec-acts">
           <Show when={adjustActive(adj())}>
-            <button class="vxi-chip" onPointerDown={holdOn} onPointerUp={holdOff} onPointerCancel={holdOff} onKeyDown={(e) => { if (e.key === ' ') ed.setCompare(true); }} onKeyUp={holdOff}
+            <button class="vxi-chip" onPointerDown={holdOn} onPointerUp={holdOff} onPointerCancel={holdOff} onLostPointerCapture={holdOff} onBlur={holdOff} onKeyDown={(e) => { if (e.key === ' ') ed.setCompare(true); }} onKeyUp={holdOff}
               classList={{ on: ed.compare() }} data-tip="Hold to see the original">Compare</button>
             <button class="vxi-chip" onClick={() => ed.setAdjust({ ...ADJUST0 }, false, null)} data-tip="Back to the original colours">Reset</button>
           </Show>

@@ -203,6 +203,16 @@ impl ExportFx {
     fn active(&self) -> bool {
         !self.grade.is_identity() || self.vignette > 0.0 || self.sharpen > 0.0
     }
+    /// The YUV matrix and range the player decoded with, as FFmpeg's scaler names them.
+    fn matrix(&self) -> Option<(&'static str, &'static str)> {
+        let m = match self.colormatrix.as_deref()? {
+            "bt.709" => "bt709",
+            "bt.601" => "bt601",
+            "bt.2020-ncl" | "bt.2020-cl" => "bt2020",
+            _ => return None,
+        };
+        Some((m, if self.colorlevels.as_deref() == Some("full") { "pc" } else { "tv" }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -411,9 +421,21 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
     if let Some([x, y, w, h]) = s.crop {
         chain.push(format!("crop={}:{}:{}:{}", even(w as i64).max(2), even(h as i64).max(2), even(x as i64).max(0), even(y as i64).max(0)));
     }
+    // Work in RGB when grading or writing an image: converted once, here, with the player's matrix
+    // (an automatic conversion later would use FFmpeg's BT.601 default).
+    let rgb = s.fx.active() || enc == "png";
+    if rgb {
+        if let Some((m, r)) = s.fx.matrix() {
+            chain.push(format!("scale=in_color_matrix={m}:in_range={r}"));
+        }
+        chain.push("format=gbrp".into());
+    }
     chain.extend(fx_chain(&s.fx));
     let (ow, oh) = (even(s.width as i64).max(2), even(s.height as i64).max(2));
     chain.push(format!("scale={ow}:{oh}:flags=lanczos"));
+    if rgb {
+        chain.push("format=gbrp".into());
+    }
     chain.push("setsar=1".into());
     if (s.speed - 1.0).abs() > 1e-6 {
         chain.push(format!("setpts=PTS/{:.6}", s.speed));
@@ -468,16 +490,24 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
         }
         k += 1;
         let mut src = format!("[{}:v]", n + j);
+        let mut f = vec!["format=rgba".to_string()];
         if o.fade_in > 0.0 || o.fade_out > 0.0 {
             // A looped still (see export): fade its alpha at the first start and the last end.
             let (a, b) = (r[0].0, r[r.len() - 1].1);
-            let mut f = vec!["format=rgba".to_string()];
             if o.fade_in > 0.0 {
                 f.push(format!("fade=t=in:st={a:.4}:d={:.4}:alpha=1", o.fade_in));
             }
             if o.fade_out > 0.0 {
                 f.push(format!("fade=t=out:st={:.4}:d={:.4}:alpha=1", (b - o.fade_out).max(a), o.fade_out));
             }
+        }
+        // Onto YUV video: convert the colours with the video's own matrix (the default is BT.601,
+        // which shifts them on HD video).
+        if let (false, Some((m, rg))) = (rgb, s.fx.matrix()) {
+            f.push(format!("scale=out_color_matrix={m}:out_range={rg}"));
+            f.push("format=yuva444p".into());
+        }
+        if f.len() > 1 {
             g += &format!("{src}{}[of{k}];", f.join(","));
             src = format!("[of{k}]");
         }
@@ -489,7 +519,12 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
         "png" => "rgb24",
         _ => "yuv420p",
     };
-    g += &format!("[{cur}]format={pix}[vout]");
+    // RGB <-> YUV with the source's matrix, like the player (and the encoder's YUV is read back alike).
+    let conv = match (rgb && pix != "rgb24", s.fx.matrix()) {
+        (true, Some((m, r))) => format!("scale=out_color_matrix={m}:out_range={r},"),
+        _ => String::new(),
+    };
+    g += &format!("[{cur}]{conv}format={pix}[vout]");
     if audio {
         let mut a: Vec<String> = Vec::new();
         let mut sp = s.speed;
@@ -849,29 +884,7 @@ fn fx_chain(fx: &ExportFx) -> Vec<String> {
     if !fx.active() {
         return v;
     }
-    // Convert to RGB the way the player did, so the colours match the preview.
-    let space = match fx.colormatrix.as_deref() {
-        Some("bt.709") => Some("bt709"),
-        Some("bt.601") => Some("smpte170m"),
-        Some("bt.2020-ncl") => Some("bt2020nc"),
-        _ => None,
-    };
-    let range = match fx.colorlevels.as_deref() {
-        Some("limited") => Some("tv"),
-        Some("full") => Some("pc"),
-        _ => None,
-    };
-    let mut sp = Vec::new();
-    if let Some(s) = space {
-        sp.push(format!("colorspace={s}"));
-    }
-    if let Some(r) = range {
-        sp.push(format!("range={r}"));
-    }
-    if !sp.is_empty() {
-        v.push(format!("setparams={}", sp.join(":")));
-    }
-    v.push("format=gbrp".into());
+    // The picture is RGB already (graph).
     if !fx.grade.is_identity() {
         // Written next to the job by export(); ffmpeg runs in that folder.
         v.push("lut3d=file=grade.cube:interp=tetrahedral".into());
@@ -880,8 +893,10 @@ fn fx_chain(fx: &ExportFx) -> Vec<String> {
         v.push(format!("vignette=angle={:.5}:eval=init", super::fx::vignette_angle(fx.vignette)));
     }
     if fx.sharpen > 0.0 {
-        v.push("format=yuv444p".into());
+        // Luma only (Rec.709 weights, like the preview), then back to RGB.
+        v.push("scale=out_color_matrix=bt709:out_range=pc,format=yuv444p".into());
         v.push(format!("unsharp=5:5:{:.4}:5:5:0", super::fx::sharpen_amount(fx.sharpen)));
+        v.push("scale=in_color_matrix=bt709:in_range=pc,format=gbrp".into());
     }
     v
 }
