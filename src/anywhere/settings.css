@@ -1,0 +1,7 @@
+/* Settings → Windows → Search from anywhere */
+.field.aw-sub { padding-left: 20px; }
+.aw-hint { white-space: normal; }
+.aw-key { font-size: var(--fs-sm); padding: 6px 8px; }
+.aw-key.off { color: var(--text-3); text-decoration: line-through; }
+.aw-error { margin: 8px 0 4px 20px; }
+.switch:disabled { opacity: 0.4; }

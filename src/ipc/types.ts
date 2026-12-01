@@ -147,6 +147,22 @@ export interface CleanupItem {
 export interface CleanupList { items: CleanupItem[]; total: number; pending: number; tookMs: number }
 export interface RecycleBin { size: number; items: number }
 
+// ── Search from anywhere ─────────────────────────────────────────────────────
+/** hotkey: chord as recorded in the UI ("Ctrl+Alt+Space"). startup needs tray. */
+export interface AnywhereConfig { enabled: boolean; hotkey: string; tray: boolean; startup: boolean }
+export interface AnywhereStatus extends AnywhereConfig {
+  registered: boolean;
+  /** Why the hotkey isn't working, for the user. */
+  error: string | null;
+  startupOn: boolean;
+  /** Turned off in Windows' Startup apps page. */
+  startupBlocked: boolean;
+  devBuild: boolean;
+}
+export interface MainBoot { parked: boolean; launch: LaunchReq | null }
+/** Look of the search box, pushed from the main window. */
+export interface AnywherePrefs { dark: boolean; accent: string; onAccent: string; speed: number; showHidden: boolean }
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 export interface Commands {
   // filesystem — read
@@ -269,6 +285,19 @@ export interface Commands {
   recycle_bin_info(): RecycleBin;
   /** Empties every drive's Recycle Bin (Windows asks for confirmation). */
   empty_recycle_bin(): void;
+
+  // Search from anywhere (global hotkey, tray, start with Windows)
+  anywhere_status(): AnywhereStatus;
+  /** Applies everything live (registers the hotkey, tray icon, Run entry). A refused hotkey: `error` set, previous one kept. */
+  anywhere_apply(a: { config: AnywhereConfig }): AnywhereStatus;
+  /** Release the hotkey while recording a new one. */
+  anywhere_pause(a: { paused: boolean }): void;
+  /** Hide the search box. */
+  anywhere_hide(): void;
+  /** Open path in the main window (select = item to highlight in it) and hide the search box. */
+  anywhere_reveal(a: { path: string; select: string | null }): void;
+  /** Main page, at every boot: parked = boot hidden and wait for `app:unpark`. */
+  main_boot(): MainBoot;
 }
 
 // ── Events (backend → frontend, via Tauri `listen`) ──────────────────────────
@@ -281,6 +310,11 @@ export interface Events {
   'video-state': VideoState;
   'surface-click': { hwnd: number; double: boolean };
   'disk:changed': number;                         // index contents or folder sizes changed            // another launch (e.g. a folder double-clicked on the desktop) was forwarded here
+  'anywhere:show': null;                          // search box shown (hotkey / tray)
+  'anywhere:hidden': null;
+  'anywhere:prefs': AnywherePrefs;
+  'app:park': null;                               // main window closed to the tray: save and reload hidden
+  'app:unpark': LaunchReq | null;                 // open the parked main window (optionally at a request)
 }
 
 /** What the app was asked to open at launch. path null = Home; select = item to highlight in path. */

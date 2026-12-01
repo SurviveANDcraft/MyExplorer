@@ -2,6 +2,7 @@
 
 mod agent;
 mod agent_setup;
+mod anywhere;
 mod archive;
 mod commands;
 mod dirsize;
@@ -38,6 +39,13 @@ fn main() {
     if let Some(code) = agent_setup::cli(&argv) {
         std::process::exit(code);
     }
+    // Sign-in launch (Run entry) with Search from anywhere off: nothing to do.
+    if !anywhere::pre_start(&argv) {
+        std::process::exit(0);
+    }
+    // A later launch forwards itself to the running instance, which must be allowed to come to the front.
+    // SAFETY: no preconditions.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY) };
     let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     launch::set_initial(launch::parse(&argv, &cwd));
     let app = tauri::Builder::default()
@@ -126,6 +134,12 @@ fn main() {
             preview::video_close,
             preview::video_info,
             preview::office_pdf,
+            anywhere::anywhere_status,
+            anywhere::anywhere_apply,
+            anywhere::anywhere_pause,
+            anywhere::anywhere_hide,
+            anywhere::anywhere_reveal,
+            anywhere::main_boot,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());
@@ -136,7 +150,7 @@ fn main() {
                 // Safety net: the UI shows the window after first paint; never stay invisible.
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(5));
-                    if !w.is_visible().unwrap_or(true) {
+                    if !w.is_visible().unwrap_or(true) && !anywhere::is_parked() {
                         let _ = w.show();
                     }
                 });
@@ -145,6 +159,7 @@ fn main() {
             index::start();
             agent::start_gui();
             preview::warmup();
+            anywhere::init(app.handle());
             std::thread::spawn(|| {
                 let _ = &*fs::HOME;
                 predict::version();

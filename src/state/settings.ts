@@ -40,6 +40,14 @@ export interface Settings {
   recentSearches: SavedSearch[];
   /** Split view: left pane's share of the width (0–1). */
   splitRatio: number;
+  /** Search from anywhere: a global shortcut opens a search box over any app. Off by default. */
+  anywhere: boolean;
+  /** Its shortcut ("Ctrl+Alt+Space"); '' until first enabled. */
+  anywhereKey: string;
+  /** Closing the window keeps MyExplorer in the notification area (so the shortcut works). */
+  anywhereTray: boolean;
+  /** Start into the notification area when signing in to Windows. Needs anywhereTray. */
+  anywhereStartup: boolean;
 }
 
 export type SavedLoc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string };
@@ -76,6 +84,10 @@ export const DEFAULTS: Settings = {
   searchHistory: false,
   recentSearches: [],
   splitRatio: 0.5,
+  anywhere: false,
+  anywhereKey: '',
+  anywhereTray: true,
+  anywhereStartup: true,
 };
 
 export const [settings, setSettings] = createStore<Settings>(structuredClone(DEFAULTS));

@@ -9,6 +9,7 @@ import { ACCENTS, setSettings, settings } from '../state/settings';
 import { currentDir } from '../state/tabs';
 import { attempt, setSettingsOpen, toast, toastError, viewApi } from '../state/ui';
 import { checkForUpdate, installUpdate, updateState } from '../state/updater';
+import { AnywhereSettings } from '../anywhere/AnywhereSettings';
 
 function Seg<T extends string>(p: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
   return (
@@ -136,6 +137,7 @@ function Windows() {
       <Field label="“Open in MyExplorer” in File Explorer" hint={cur().folders ? 'Always on while folders open here' : 'Adds the option to File Explorer’s right-click menu'}>
         <Toggle label="Open in MyExplorer in File Explorer" value={cur().contextEntry || cur().folders} onChange={(v) => { if (!cur().folders) set({ contextEntry: v }); }} />
       </Field>
+      <AnywhereSettings />
     </Show>
   );
 }
