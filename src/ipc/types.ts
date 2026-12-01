@@ -380,6 +380,16 @@ export interface Commands {
   vedit_cursor(a: { id: number; cursor: string }): void;
   /** Holes [x, y, w, h] (video-window px) where page popups show through the video. */
   vedit_clip(a: { id: number; holes: [number, number, number, number][] }): void;
+  /** Colour, vignette, sharpen and redaction boxes of the preview (mpv shader). */
+  vedit_fx(a: { id: number; spec: VideoFxSpec; pos: number }): void;
+  /** Place/show the editing layer window over the stage (client physical px). */
+  vedit_ovl(a: { id: number; x: number; y: number; w: number; h: number; show: boolean }): void;
+  vedit_ovl_clip(a: { holes: [number, number, number, number][] }): void;
+  vedit_ovl_activate(): void;
+  vedit_ovl_close(): void;
+  vedit_get(a: { id: number; name: 'video-params/colormatrix' | 'video-params/colorlevels' }): string | null;
+  /** Saves the edited frame at source time t as <name>.png next to the video; returns its path. */
+  vedit_frame(a: { spec: VideoExportSpec; t: number; name: string }): string;
 }
 /** Result of `image_save`. undo: token for image_undo_replace (replace only). */
 export interface ImageSaved { path: string; undo: number | null }
@@ -482,9 +492,10 @@ export interface VideoExportSpec {
   /** Video bits per second (re-encode). */
   bitrate: number;
   /** PNG (base64) at output scale, placed at x/y, shown for source time [start, end). */
-  overlays: { png: string; x: number; y: number; start: number; end: number }[];
-  /** Output-pixel boxes blurred for source time [start, end). */
-  blurs: { x: number; y: number; w: number; h: number; start: number; end: number }[];
+  overlays: { png: string; x: number; y: number; start: number; end: number; fadeIn?: number; fadeOut?: number }[];
+  /** Output-pixel boxes hidden for source time [start, end): kind 0 blur (amount = sigma), 1 pixelate
+   *  (amount = block), 2 solid (color); feather in px; ellipse shape. */
+  blurs: { x: number; y: number; w: number; h: number; start: number; end: number; kind?: number; amount?: number; feather?: number; ellipse?: boolean; color?: [number, number, number] }[];
   /** 'gif': an animated GIF (width/height, gifFps) instead of an MP4. */
   format?: 'mp4' | 'gif';
   gifFps?: number;
@@ -492,4 +503,12 @@ export interface VideoExportSpec {
   maxBytes?: number;
   /** Audio bits per second (default 192k). */
   audioBitrate?: number;
+  fx?: { grade: VideoGrade; vignette: number; sharpen: number; colormatrix?: string | null; colorlevels?: string | null };
+  volume?: number | null; afadeIn?: number; afadeOut?: number;
+}
+export interface VideoGrade { exposure: number; contrast: number; saturation: number; vibrance: number; temperature: number; tint: number; highlights: number; shadows: number }
+export interface VideoFxSpec {
+  grade: VideoGrade; vignette: number; sharpen: number;
+  view: [number, number, number, number]; rot: number; sw: number; sh: number; cx: number; cy: number;
+  boxes: { start: number; end: number; always: boolean; v: number[] }[];
 }

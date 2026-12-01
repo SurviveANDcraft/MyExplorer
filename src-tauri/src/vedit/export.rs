@@ -154,6 +154,11 @@ pub struct Overlay {
     /// Source-time range it shows in.
     pub start: f64,
     pub end: f64,
+    /// Fade in / out (seconds of output time; 0 = none).
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
 }
 
 #[derive(Deserialize, Clone)]
@@ -166,6 +171,48 @@ pub struct Blur {
     pub h: i32,
     pub start: f64,
     pub end: f64,
+    /// 0 blur, 1 pixelate, 2 solid colour.
+    #[serde(default)]
+    pub kind: u8,
+    /// Blur sigma or pixel block size, output px (0 = the old automatic blur).
+    #[serde(default)]
+    pub amount: f64,
+    /// Soft edge width, output px (0 = hard).
+    #[serde(default)]
+    pub feather: f64,
+    #[serde(default)]
+    pub ellipse: bool,
+    #[serde(default)]
+    pub color: [u8; 3],
+}
+
+/// Colour adjustment and picture effects (see fx.rs for the shared maths).
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ExportFx {
+    pub grade: super::fx::Grade,
+    /// 0..1
+    pub vignette: f64,
+    pub sharpen: f64,
+    /// How the player decoded the colours (mpv's video-params), so the export converts alike.
+    pub colormatrix: Option<String>,
+    pub colorlevels: Option<String>,
+}
+
+impl ExportFx {
+    fn active(&self) -> bool {
+        !self.grade.is_identity() || self.vignette > 0.0 || self.sharpen > 0.0
+    }
+    /// The YUV matrix and range the player decoded with, as FFmpeg's scaler names them.
+    fn matrix(&self) -> Option<(&'static str, &'static str)> {
+        let m = match self.colormatrix.as_deref()? {
+            "bt.709" => "bt709",
+            "bt.601" => "bt601",
+            "bt.2020-ncl" | "bt.2020-cl" => "bt2020",
+            _ => return None,
+        };
+        Some((m, if self.colorlevels.as_deref() == Some("full") { "pc" } else { "tv" }))
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -204,12 +251,52 @@ pub struct Spec {
     /// Encode into a temporary file and return that (size estimates); never saved.
     #[serde(skip)]
     pub sample: bool,
+    #[serde(default)]
+    pub fx: ExportFx,
+    /// Audio gain (1 = unchanged) and fades (seconds).
+    #[serde(default)]
+    pub volume: Option<f64>,
+    #[serde(default)]
+    pub afade_in: f64,
+    #[serde(default)]
+    pub afade_out: f64,
 }
 
 impl Spec {
     fn is_gif(&self) -> bool {
         self.format.as_deref() == Some("gif")
     }
+}
+
+
+impl Blur {
+    /// Needs an edge mask (soft edge or ellipse) rather than a plain rectangle.
+    fn masked(&self) -> bool {
+        self.feather >= 0.5 || self.ellipse
+    }
+}
+
+/// Grayscale PGM (what image2 reads) of a redaction box's edge.
+fn write_mask(path: &Path, w: i64, h: i64, feather: f64, ellipse: bool) -> AppResult<()> {
+    let mut v = format!("P5\n{w} {h}\n255\n").into_bytes();
+    v.reserve((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let m = super::fx::mask_at(x as f64 + 0.5, y as f64 + 0.5, w as f64, h as f64, feather, ellipse);
+            v.push((m * 255.0).round() as u8);
+        }
+    }
+    std::fs::write(path, v)?;
+    Ok(())
+}
+
+/// Box clamped to the output frame, even-free (crop takes any size here).
+fn blur_box(b: &Blur, ow: i64, oh: i64) -> (i64, i64, i64, i64) {
+    let x = (b.x as i64).clamp(0, ow - 2);
+    let y = (b.y as i64).clamp(0, oh - 2);
+    let w = (b.w as i64).min(ow - x).max(2);
+    let h = (b.h as i64).min(oh - y).max(2);
+    (x, y, w, h)
 }
 
 #[derive(Serialize, Clone)]
@@ -355,8 +442,21 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
     if let Some([x, y, w, h]) = s.crop {
         chain.push(format!("crop={}:{}:{}:{}", even(w as i64).max(2), even(h as i64).max(2), even(x as i64).max(0), even(y as i64).max(0)));
     }
+    // Work in RGB when grading or writing an image: converted once, here, with the player's matrix
+    // (an automatic conversion later would use FFmpeg's BT.601 default).
+    let rgb = s.fx.active() || enc == "png";
+    if rgb {
+        if let Some((m, r)) = s.fx.matrix() {
+            chain.push(format!("scale=in_color_matrix={m}:in_range={r}"));
+        }
+        chain.push("format=gbrp".into());
+    }
+    chain.extend(fx_chain(&s.fx));
     let (ow, oh) = (even(s.width as i64).max(2), even(s.height as i64).max(2));
     chain.push(format!("scale={ow}:{oh}:flags=lanczos"));
+    if rgb {
+        chain.push("format=gbrp".into());
+    }
     chain.push("setsar=1".into());
     if (s.speed - 1.0).abs() > 1e-6 {
         chain.push(format!("setpts=PTS/{:.6}", s.speed));
@@ -366,27 +466,42 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
     g += &format!("[vc]{}[vb0];", chain.join(","));
     let mut cur = "vb0".to_string();
     let mut k = 0;
+    // Edge masks are inputs after the overlay PNGs, one per masked box (with or without a range).
+    let mut mi = n + s.overlays.len();
     for b in &s.blurs {
         let r = out_ranges(&s.segments, s.speed, b.start, b.end);
         if r.is_empty() {
+            if b.masked() {
+                mi += 1;
+            }
             continue;
         }
-        let x = (b.x as i64).clamp(0, ow - 2);
-        let y = (b.y as i64).clamp(0, oh - 2);
-        let w = (b.w as i64).min(ow - x).max(2);
-        let h = (b.h as i64).min(oh - y).max(2);
-        // Shrink hard, grow back smoothly, soften: the detail is gone for good. Same recipe as
-        // the live preview (editor.ts).
-        let m = w.min(h);
-        let f = ((m as f64 / 10.0).round() as i64).clamp(4, 40);
-        let sw = ((w as f64 / f as f64).round() as i64).max(2);
-        let sh = ((h as f64 / f as f64).round() as i64).max(2);
-        let soft = ((f as f64 / 2.0).round() as i64).min(m / 2 - 1).max(1);
+        let (x, y, w, h) = blur_box(b, ow, oh);
+        // Crop, then hide the detail inside the box only (the preview shader samples the same
+        // way, see fx.rs): Gaussian blur, pixel blocks, or a solid fill.
+        let hide = match b.kind {
+            1 => format!("pixelize=w={0}:h={0}", (b.amount.round() as i64).max(2)),
+            2 => format!("drawbox=x=0:y=0:w=iw:h=ih:t=fill:color=0x{:02x}{:02x}{:02x}@1", b.color[0], b.color[1], b.color[2]),
+            _ if b.amount > 0.0 => format!("gblur=sigma={:.3}:steps=3", b.amount.max(0.5)),
+            _ => {
+                // Older documents: shrink hard, grow back smoothly, soften.
+                let m = w.min(h);
+                let f = ((m as f64 / 10.0).round() as i64).clamp(4, 40);
+                let sw = ((w as f64 / f as f64).round() as i64).max(2);
+                let sh = ((h as f64 / f as f64).round() as i64).max(2);
+                let soft = ((f as f64 / 2.0).round() as i64).min(m / 2 - 1).max(1);
+                format!("scale={sw}:{sh}:flags=area,scale={w}:{h}:flags=bilinear,avgblur=sizeX={soft}")
+            }
+        };
         k += 1;
-        g += &format!(
-            "[{cur}]split=2[bm{k}][bs{k}];[bs{k}]crop={w}:{h}:{x}:{y},scale={sw}:{sh}:flags=area,scale={w}:{h}:flags=bilinear,avgblur=sizeX={soft}[bb{k}];[bm{k}][bb{k}]overlay={x}:{y}:enable='{}'[vb{k}];",
-            enable_expr(&r)
-        );
+        g += &format!("[{cur}]split=2[bm{k}][bs{k}];[bs{k}]crop={w}:{h}:{x}:{y},{hide}[bb{k}];");
+        if b.masked() {
+            g += &format!("[bb{k}][{mi}:v]alphamerge[bq{k}];");
+            mi += 1;
+        } else {
+            g += &format!("[bb{k}]null[bq{k}];");
+        }
+        g += &format!("[bm{k}][bq{k}]overlay={x}:{y}:format=auto:enable='{}'[vb{k}];", enable_expr(&r));
         cur = format!("vb{k}");
     }
     for (j, o) in s.overlays.iter().enumerate() {
@@ -395,11 +510,42 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
             continue;
         }
         k += 1;
-        g += &format!("[{cur}][{}:v]overlay={}:{}:format=auto:enable='{}'[vb{k}];", n + j, o.x, o.y, enable_expr(&r));
+        let mut src = format!("[{}:v]", n + j);
+        let mut f = vec!["format=rgba".to_string()];
+        if o.fade_in > 0.0 || o.fade_out > 0.0 {
+            // A looped still (see export): fade its alpha at the first start and the last end.
+            let (a, b) = (r[0].0, r[r.len() - 1].1);
+            if o.fade_in > 0.0 {
+                f.push(format!("fade=t=in:st={a:.4}:d={:.4}:alpha=1", o.fade_in));
+            }
+            if o.fade_out > 0.0 {
+                f.push(format!("fade=t=out:st={:.4}:d={:.4}:alpha=1", (b - o.fade_out).max(a), o.fade_out));
+            }
+        }
+        // Onto YUV video: convert the colours with the video's own matrix (the default is BT.601,
+        // which shifts them on HD video).
+        if let (false, Some((m, rg))) = (rgb, s.fx.matrix()) {
+            f.push(format!("scale=out_color_matrix={m}:out_range={rg}"));
+            f.push("format=yuva444p".into());
+        }
+        if f.len() > 1 {
+            g += &format!("{src}{}[of{k}];", f.join(","));
+            src = format!("[of{k}]");
+        }
+        g += &format!("[{cur}]{src}overlay={}:{}:format=auto:enable='{}'[vb{k}];", o.x, o.y, enable_expr(&r));
         cur = format!("vb{k}");
     }
-    let pix = if enc == "h264_mf" || enc == "h264_qsv" { "nv12" } else { "yuv420p" };
-    g += &format!("[{cur}]format={pix}[vout]");
+    let pix = match enc {
+        "h264_mf" | "h264_qsv" => "nv12",
+        "png" => "rgb24",
+        _ => "yuv420p",
+    };
+    // RGB <-> YUV with the source's matrix, like the player (and the encoder's YUV is read back alike).
+    let conv = match (rgb && pix != "rgb24", s.fx.matrix()) {
+        (true, Some((m, r))) => format!("scale=out_color_matrix={m}:out_range={r},"),
+        _ => String::new(),
+    };
+    g += &format!("[{cur}]{conv}format={pix}[vout]");
     if audio {
         let mut a: Vec<String> = Vec::new();
         let mut sp = s.speed;
@@ -413,6 +559,16 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
         }
         if (sp - 1.0).abs() > 1e-6 {
             a.push(format!("atempo={sp:.6}"));
+        }
+        if let Some(v) = s.volume.filter(|v| (v - 1.0).abs() > 1e-3) {
+            a.push(format!("volume={:.4}", v.max(0.0)));
+        }
+        let total = s.segments.iter().map(|[a, b]| b - a).sum::<f64>() / s.speed.max(0.01);
+        if s.afade_in > 0.0 {
+            a.push(format!("afade=t=in:st=0:d={:.4}", s.afade_in.min(total)));
+        }
+        if s.afade_out > 0.0 {
+            a.push(format!("afade=t=out:st={:.4}:d={:.4}", (total - s.afade_out).max(0.0), s.afade_out.min(total)));
         }
         g += &format!(";[ac]{}[aout]", if a.is_empty() { "anull".to_string() } else { a.join(",") });
     }
@@ -436,6 +592,76 @@ fn encoder_args(enc: &str, bitrate: u64) -> Vec<String> {
     // High profile (h264_mf only takes the numeric id, and otherwise falls back to Baseline).
     out.extend(["-profile:v".into(), if enc == "h264_mf" { "100" } else { "high" }.into()]);
     out
+}
+
+/// Inputs after the source segments: overlay PNGs (looped when they fade), then one edge mask
+/// per masked redaction box. Also writes the colour LUT; ffmpeg must run in `work`.
+fn effect_inputs(c: &mut Command, s: &Spec, work: &Path, fps: f64, total: f64) -> AppResult<()> {
+    for (j, o) in s.overlays.iter().enumerate() {
+        let f = work.join(format!("o{j}.png"));
+        std::fs::write(&f, b64decode(&o.png))?;
+        if o.fade_in > 0.0 || o.fade_out > 0.0 {
+            c.args(["-loop", "1", "-framerate", &format!("{fps:.6}"), "-t", &format!("{:.6}", total + 1.0)]);
+        }
+        c.arg("-i").arg(&f);
+    }
+    let (ow, oh) = (even(s.width as i64).max(2), even(s.height as i64).max(2));
+    for (j, b) in s.blurs.iter().enumerate().filter(|(_, b)| b.masked()) {
+        let (_, _, w, h) = blur_box(b, ow, oh);
+        let f = work.join(format!("m{j}.pgm"));
+        write_mask(&f, w, h, b.feather, b.ellipse)?;
+        c.args(["-loop", "1", "-framerate", &format!("{fps:.6}"), "-t", &format!("{:.6}", total + 1.0)]).arg("-i").arg(&f);
+    }
+    if s.fx.active() && !s.fx.grade.is_identity() {
+        super::fx::write_cube(&s.fx.grade, &work.join("grade.cube"))?;
+    }
+    c.current_dir(work);
+    Ok(())
+}
+
+/// The edited picture at source time `t` as a PNG next to the video (crop, colour, redaction
+/// and annotations exactly as the export makes them). Returns its path.
+pub fn frame(mut s: Spec, t: f64, name: String) -> AppResult<String> {
+    if crate::fs::attributes(&s.src).is_some_and(is_cloud_attrs) {
+        return Err(AppError::unsupported("Online-only file"));
+    }
+    let fps = if s.fps > 1.0 { s.fps } else { 30.0 };
+    s.segments = vec![[t, t + 2.0 / fps]];
+    s.speed = 1.0;
+    s.mute = true;
+    s.audio = false;
+    let dir = Path::new(&s.src).parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut out = dir.join(format!("{name}.png"));
+    let mut n = 2;
+    while out.exists() {
+        out = dir.join(format!("{name} ({n}).png"));
+        n += 1;
+    }
+    let work = std::env::temp_dir().join(format!("mx-vframe-{}-{}", std::process::id(), s.job));
+    std::fs::create_dir_all(&work)?;
+    let tmp = work.join("frame.png");
+    let r = (|| {
+        let mut c = ffmpeg()?;
+        c.args(["-y", "-loglevel", "error"]);
+        if t > 0.0 {
+            c.args(["-ss", &format!("{t:.6}")]);
+        }
+        c.args(["-t", &format!("{:.6}", 2.0 / fps), "-i", &s.src]);
+        effect_inputs(&mut c, &s, &work, fps, 2.0 / fps)?;
+        let (g, _) = graph(&s, "png");
+        c.args(["-filter_complex", &g, "-map", "[vout]", "-an", "-frames:v", "1", "-update", "1"]).arg(&tmp);
+        let o = c.stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
+        if !o.status.success() || !tmp.is_file() {
+            let e = String::from_utf8_lossy(&o.stderr);
+            return Err(AppError::io(format!("Couldn't save the frame: {}", e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the export engine stopped").trim())));
+        }
+        if std::fs::rename(&tmp, &out).is_err() {
+            std::fs::copy(&tmp, &out).map_err(|e| AppError::from(e).ctx(&out.to_string_lossy()))?;
+        }
+        Ok(out.to_string_lossy().into_owned())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    r
 }
 
 /// Export the timeline. With a size limit, a file that came out too big is encoded again at a
@@ -629,11 +855,7 @@ fn export_once(s: Spec) -> AppResult<String> {
             }
             c.args(["-to", &format!("{:.6}", b - q), "-i", &s.src]);
         }
-        for (j, o) in s.overlays.iter().enumerate() {
-            let f = work.join(format!("o{j}.png"));
-            std::fs::write(&f, b64decode(&o.png))?;
-            c.arg("-i").arg(&f);
-        }
+        effect_inputs(&mut c, &s, &work, fps, total)?;
         let (g, audio) = graph(&s, &eng.encoder);
         c.args(["-filter_complex", &g, "-map", "[vout]"]);
         if audio {
@@ -744,4 +966,27 @@ fn export_once(s: Spec) -> AppResult<String> {
     }
     cleanup(false);
     Ok(final_path.to_string_lossy().into_owned())
+}
+
+/// Colour, vignette and sharpening, applied right after the crop (picture px, like the preview).
+fn fx_chain(fx: &ExportFx) -> Vec<String> {
+    let mut v = Vec::new();
+    if !fx.active() {
+        return v;
+    }
+    // The picture is RGB already (graph).
+    if !fx.grade.is_identity() {
+        // Written next to the job by export(); ffmpeg runs in that folder.
+        v.push("lut3d=file=grade.cube:interp=tetrahedral".into());
+    }
+    if fx.vignette > 0.0 {
+        v.push(format!("vignette=angle={:.5}:eval=init", super::fx::vignette_angle(fx.vignette)));
+    }
+    if fx.sharpen > 0.0 {
+        // Luma only (Rec.709 weights, like the preview), then back to RGB.
+        v.push("scale=out_color_matrix=bt709:out_range=pc,format=yuv444p".into());
+        v.push(format!("unsharp=5:5:{:.4}:5:5:0", super::fx::sharpen_amount(fx.sharpen)));
+        v.push("scale=in_color_matrix=bt709:in_range=pc,format=gbrp".into());
+    }
+    v
 }

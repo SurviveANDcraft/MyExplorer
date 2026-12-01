@@ -7,6 +7,9 @@ import {
 } from './model';
 import { layout, moved, newClipId, toSource, totalOf } from './clips';
 import { measureText } from './render';
+import { invoke } from '../../../ipc/invoke';
+import type { Adjust } from './model';
+import { adjustOf, fxBox, grade, STYLE_KEYS, st as annSt } from './style';
 
 export type Tool = 'trim' | 'crop' | 'annotate';
 export type Sel = { kind: 'seg'; i: number } | { kind: 'gap'; a: number; b: number } | { kind: 'ann'; id: number } | null;
@@ -132,45 +135,68 @@ export function createEditor(path: string) {
     const r = { x: Math.round(Math.max(0, s.x)), y: Math.round(Math.max(0, s.y)), w: Math.round(Math.min(sw, s.w)), h: Math.round(Math.min(sh, s.h)) };
     player.set('video-crop', `${r.w}x${r.h}+${r.x}+${r.y}`);
   }));
-  // Blur boxes preview live through an mpv filter (the same blur the export burns in). Each change
-  // rebuilds mpv's filter chain, so changes are coalesced (a drag sends one at most every 120 ms).
-  let vfLast = '', vfWant = '', vfTimer = 0, vfAt = 0;
-  const sendVf = () => {
-    vfTimer = 0;
-    if (vfWant === vfLast) return;
-    vfLast = vfWant; vfAt = performance.now();
-    player.set('vf', vfWant);
+  // Colour, vignette, sharpening and the redaction boxes run in one mpv shader (fx.rs) whose
+  // parameters update in well under a millisecond, so dragging a blur box or a slider is live.
+  const [compare, setCompare] = createSignal(false);
+  const cropOrigin = () => {
+    const v = view();
+    if (!st() || (v.x === 0 && v.y === 0 && Math.abs(v.w - W()) < 1 && Math.abs(v.h - H()) < 1)) return { x: 0, y: 0 };
+    const s = toStorage(v, W(), H(), (st()!.rotate + doc().rotate) % 360);
+    return { x: Math.round(Math.max(0, s.x)), y: Math.round(Math.max(0, s.y)) };
   };
-  const setVf = (v: string) => {
-    vfWant = v;
-    if (vfTimer) return;
-    vfTimer = window.setTimeout(sendVf, Math.max(0, 120 - (performance.now() - vfAt)));
-  };
-  onCleanup(() => clearTimeout(vfTimer));
-  createEffect(on([() => doc().anns, ready, () => doc().rotate], () => {
-    if (!ready()) return;
-    const blurs = doc().anns.filter((a) => a.kind === 'blur' && Math.abs(a.w) > 4 && Math.abs(a.h) > 4);
-    if (!blurs.length) { setVf(''); return; }
-    const sw = st()!.width, sh = st()!.height, rot = (st()!.rotate + doc().rotate) % 360;
-    let g = '', cur = '';
-    blurs.forEach((a, i) => {
-      const r = toStorage({ x: Math.min(a.x, a.x + a.w), y: Math.min(a.y, a.y + a.h), w: Math.abs(a.w), h: Math.abs(a.h) }, W(), H(), rot);
-      const x = Math.max(0, Math.round(r.x / 2) * 2), y = Math.max(0, Math.round(r.y / 2) * 2);
-      const w = Math.max(2, Math.min(sw - x, Math.round(r.w / 2) * 2)), h = Math.max(2, Math.min(sh - y, Math.round(r.h / 2) * 2));
-      // Shrink hard, grow back smoothly, soften: same recipe as the export (export.rs). (gblur on
-      // a cropped branch crashes mpv when the chain is rebuilt; boxblur isn't LGPL.)
-      const m = Math.min(w, h);
-      const f = Math.min(40, Math.max(4, Math.round(m / 10)));
-      const bw = Math.max(2, Math.round(w / f)), bh = Math.max(2, Math.round(h / f));
-      const soft = Math.max(1, Math.min(Math.round(f / 2), Math.floor(m / 2) - 1));
-      const inp = cur ? `[${cur}]` : '';
-      const out = i === blurs.length - 1 ? '' : `[o${i}]`;
-      g += `${g ? ';' : ''}${inp}split=2[m${i}][s${i}];[s${i}]crop=${w}:${h}:${x}:${y},scale=${bw}:${bh}:flags=area,scale=${w}:${h}:flags=bilinear,avgblur=sizeX=${soft}[b${i}];[m${i}][b${i}]overlay=${x}:${y}:enable='gte(t,${(a.start - 0.0005).toFixed(4)})*lt(t,${(a.end - 0.0005).toFixed(4)})'${out}`;
-      cur = `o${i}`;
+  const fxSpec = createMemo(() => {
+    const s = st();
+    if (!s || !ready()) return null;
+    const adj = adjustOf(doc());
+    const off = compare();
+    const v = view();
+    const o = cropOrigin();
+    const selId = tool() === 'annotate' ? (sel() as { kind: string; id?: number } | null)?.id : undefined;
+    return {
+      grade: off ? grade({ ...adj, exposure: 0, contrast: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0 }) : grade(adj),
+      vignette: off ? 0 : adj.vignette / 100,
+      sharpen: off ? 0 : adj.sharpen / 100,
+      view: [v.x, v.y, v.w, v.h] as [number, number, number, number],
+      rot: Math.round(((s.rotate + doc().rotate) % 360) / 90),
+      sw: s.width, sh: s.height, cx: o.x, cy: o.y,
+      boxes: doc().anns.filter((a) => a.kind === 'blur' && Math.abs(a.w) > 2 && Math.abs(a.h) > 2)
+        .map((a) => ({ start: a.start, end: a.end, always: a.id === selId, v: fxBox(a, W(), H()) })),
+    };
+  });
+  // One update in flight at a time, latest wins: mpv applies a change at its next frame, so
+  // queueing more than that only adds lag while dragging.
+  let fxBusy = false, fxNext: ReturnType<typeof fxSpec> = null;
+  const sendFx = (spec: NonNullable<ReturnType<typeof fxSpec>>) => {
+    const id = player.id();
+    if (id == null) { fxLast = ''; return; }
+    fxBusy = true;
+    const t0 = performance.now();
+    invoke('vedit_fx', { id, spec, pos: untrack(pos) }).catch(() => {}).finally(() => {
+      // Dev builds keep the round trips for the frame-timing harness.
+      if (import.meta.env.DEV) ((window as unknown as { __vxFx?: number[][] }).__vxFx ??= []).push([t0, performance.now() - t0]);
+      fxBusy = false;
+      const n = fxNext;
+      fxNext = null;
+      if (n) sendFx(n);
     });
-    setVf(`lavfi=[${g}]`);
+  };
+  let fxLast = '';
+  createEffect(on(fxSpec, (spec) => {
+    if (!spec) return;
+    // Most document edits (trims, text) don't touch the picture effects.
+    const key = JSON.stringify(spec);
+    if (key === fxLast) return;
+    fxLast = key;
+    if (fxBusy) fxNext = spec;
+    else sendFx(spec);
   }));
-
+  const adjust = () => adjustOf(doc());
+  function setAdjust(p: Partial<Adjust>, asLive = false, look?: Doc['look']) {
+    const next = { ...adjust(), ...p };
+    const patch: Partial<Doc> = { adjust: next };
+    if (look !== undefined) patch.look = look;
+    if (asLive) live(patch); else commit(patch);
+  }
   // ── Edits ──────────────────────────────────────────────────────────────────
   const commit = (patch: Partial<Doc>) => hist.commit({ ...doc(), ...patch });
   const live = (patch: Partial<Doc>) => hist.live({ ...doc(), ...patch });
@@ -270,13 +296,25 @@ export function createEditor(path: string) {
     const short = Math.min(W(), H()) || 720;
     return k === 'text' ? Math.round(short * 0.065) : Math.max(2, Math.round(short * 0.008));
   };
+  /** Style the next annotation of each kind starts with (the last one you set), kept across sessions. */
+  const [defaults, setDefaults] = createSignal<Partial<Record<AnnKind, Partial<Ann>>>>((() => { try { return JSON.parse(localStorage.getItem('vx.annStyle') || '{}'); } catch { return {}; } })());
+  function remember(kind: AnnKind, p: Partial<Ann>) {
+    const keep = Object.fromEntries(Object.entries(p).filter(([k]) => (STYLE_KEYS[kind] as string[]).includes(k)));
+    if (!Object.keys(keep).length) return;
+    const d = { ...defaults(), [kind]: { ...(defaults()[kind] ?? {}), ...keep } };
+    setDefaults(d);
+    try { localStorage.setItem('vx.annStyle', JSON.stringify(d)); } catch { /* private mode */ }
+  }
   function newAnn(kind: AnnKind, r: { x: number; y: number; w: number; h: number }): Ann {
     const t = snapFrame(pos(), fps());
     const segEnd = (() => { const c = clips()[clipIdx()]; return c && t >= c.a - 1e-6 && t < c.b ? c.b : dur(); })();
     const end = Math.min(dur(), Math.max(t + 1, Math.min(t + 3, segEnd)));
     const sz = style().size || defaultSize(kind);
-    const a: Ann = { id: annSeq++, kind, start: t, end, ...r, color: kind === 'blur' ? '#000000' : style().color, size: sz, text: kind === 'text' ? 'Text' : '' };
-    if (kind === 'text') { const m = measureText(a.text, a.size); a.w = m.w; a.h = m.h; }
+    const d = defaults()[kind] ?? {};
+    const a: Ann = { id: annSeq++, kind, start: t, end, ...r, color: kind === 'blur' ? '#000000' : style().color, size: sz, text: kind === 'text' ? 'Text' : '', ...d };
+    // Remembered sizes are relative to this picture: keep them sensible on a different resolution.
+    if (d.size && (d.size > defaultSize(kind) * 4 || d.size < defaultSize(kind) / 4)) a.size = sz;
+    if (kind === 'text') { const m = measureText(a.text, a.size, annSt(a).weight); a.w = m.w; a.h = m.h; }
     return a;
   }
   function addAnn(a: Ann) {
@@ -291,6 +329,34 @@ export function createEditor(path: string) {
   /** Selected annotation, if any. */
   const selAnn = () => { const s = sel(); return s?.kind === 'ann' ? annById(s.id) ?? null : null; };
   const visibleAt = (a: Ann, t: number) => t >= a.start - 1e-4 && t < a.end - 1e-4;
+  /** Style change on an annotation from the inspector: also what the next one of its kind gets. */
+  function styleAnn(id: number, p: Partial<Ann>, asLive = false) {
+    const a = annById(id);
+    if (!a) return;
+    patchAnn(id, p, asLive);
+    remember(a.kind, p);
+  }
+  /** Arrow keys: move the selection by dx, dy screen px (picture px when zoomed out). */
+  function nudge(dx: number, dy: number) {
+    const a = selAnn();
+    if (!a) return false;
+    patchAnn(a.id, { x: a.x + dx, y: a.y + dy });
+    return true;
+  }
+  function duplicateAnn() {
+    const a = selAnn();
+    if (!a) return false;
+    const off = Math.max(8, Math.round(Math.min(W(), H()) * 0.02));
+    const b: Ann = { ...a, id: annSeq++, x: a.x + off, y: a.y + off };
+    addAnn(b);
+    return true;
+  }
+  /** Text being typed: its selection [start, end] (the caret when equal). */
+  const [caret, setCaret] = createSignal<[number, number]>([0, 0]);
+  /** The editing layer is mid-gesture (keeps heavy work for its end). */
+  const [layerDrag, setLayerDrag] = createSignal(false);
+  /** The editing layer window is up and answering. */
+  const [layerOk, setLayerOk] = createSignal(false);
 
   function setTool(t: Tool) {
     batch(() => {
@@ -310,6 +376,7 @@ export function createEditor(path: string) {
     pos, opos, clipIdx, clips, total, playing, seek, togglePlay, step, split, setIn, setOut, removeSeg, moveClip, duplicate, restoreGap, deleteSel,
     rotate, setAspect, resetCrop, commit, live,
     newAnn, addAnn, annById, patchAnn, selAnn, visibleAt, defaultSize, outLength, lastEnd, firstStart,
+    compare, setCompare, adjust, setAdjust, defaults, remember, styleAnn, nudge, duplicateAnn, caret, setCaret, layerDrag, setLayerDrag, layerOk, setLayerOk, cropOrigin,
   };
   // Dev builds: reachable from DevTools (and the timeline tests).
   if (import.meta.env.DEV) (window as unknown as { __vx?: unknown }).__vx = api;

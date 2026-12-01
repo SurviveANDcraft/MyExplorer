@@ -116,6 +116,8 @@ pub struct EdPlayer {
     closed: AtomicBool,
     /// Decoding to system memory (needed while a software filter runs).
     soft: AtomicBool,
+    /// Annotation bitmaps are hidden: the editing overlay window draws them.
+    suppress: AtomicBool,
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -254,6 +256,7 @@ pub async fn open(path: String) -> AppResult<Opened> {
         last_emit: Mutex::new(Instant::now()),
         closed: AtomicBool::new(false),
         soft: AtomicBool::new(false),
+        suppress: AtomicBool::new(false),
     });
     for (i, (name, fmt)) in [
         ("time-pos", FMT_DOUBLE),
@@ -318,6 +321,8 @@ fn event_loop(p: Arc<EdPlayer>) {
                 if let Some(pos) = new_pos {
                     p.follow_plan(pos);
                     p.sync_overlays(pos);
+                    let id = p.state.lock().id;
+                    super::fx::on_time(id, pos);
                 }
                 {
                     let k = p.plan.lock();
@@ -396,7 +401,7 @@ pub fn control(id: u32, cmd: &str, value: Option<f64>) -> AppResult<()> {
 
 /// Properties the page may drive (display-only: the source file is never touched).
 pub fn set_prop(id: u32, name: &str, value: &str) -> AppResult<()> {
-    const ALLOWED: &[&str] = &["video-crop", "video-rotate", "vf", "background-color"];
+    const ALLOWED: &[&str] = &["video-crop", "video-rotate", "vf", "background-color", "glsl-shaders", "glsl-shader-opts"];
     if !ALLOWED.contains(&name) {
         return Err(AppError::invalid_name(format!("Property {name} is not editable")));
     }
@@ -448,6 +453,7 @@ pub fn goto(id: u32, clip: usize, t: f64, exact: bool) -> AppResult<()> {
 
 pub fn close(id: u32) {
     let Some(p) = PLAYERS.lock().remove(&id) else { return };
+    super::fx::detach(id);
     surface::hide(p.hwnd);
     p.closed.store(true, Ordering::Relaxed);
     p.mpv.cmd_async(&["stop"]);
@@ -460,7 +466,8 @@ impl EdPlayer {
     fn sync_overlays(&self, pos: f64) {
         let mut o = self.ovl.lock();
         let mut want: HashMap<u32, (i32, i32, usize)> = HashMap::new();
-        for v in &o.list {
+        let hidden = self.suppress.load(Ordering::Relaxed);
+        for v in o.list.iter().filter(|_| !hidden) {
             if v.always || (pos >= v.start - 1e-4 && pos < v.end - 1e-4) {
                 want.insert(v.slot, (v.x, v.y, v.buf.as_ptr() as usize));
             }
@@ -572,4 +579,22 @@ pub fn set_cursor(id: u32, name: &str) -> AppResult<()> {
 pub fn clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
     surface::clip(get(id)?.hwnd, holes);
     Ok(())
+}
+
+/// Hide (or show again) the annotation bitmaps; while hidden the overlay window draws them.
+pub fn set_suppress(id: u32, on: bool) {
+    let Ok(p) = get(id) else { return };
+    if p.suppress.swap(on, Ordering::SeqCst) != on {
+        let pos = p.state.lock().pos;
+        p.sync_overlays(pos);
+    }
+}
+
+/// Read-only property (e.g. video-params/colormatrix).
+pub fn get_prop(id: u32, name: &str) -> AppResult<Option<String>> {
+    const ALLOWED: &[&str] = &["video-params/colormatrix", "video-params/colorlevels"];
+    if !ALLOWED.contains(&name) {
+        return Err(AppError::invalid_name(format!("Property {name} is not readable")));
+    }
+    Ok(get(id)?.mpv.get(name))
 }

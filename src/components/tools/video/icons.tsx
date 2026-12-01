@@ -39,6 +39,9 @@ const VX = {
   undo: p('M9 14L4.5 9.5 9 5M4.5 9.5H15a5 5 0 0 1 0 10h-3.5'),
   redo: p('M15 14l4.5-4.5L15 5M19.5 9.5H9a5 5 0 0 0 0 10h3.5'),
   reset: p('M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4'),
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/>' + p('M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2'),
+  camera: p('M4.5 8.5a2 2 0 0 1 2-2h2l1.5-2h4l1.5 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-11a2 2 0 0 1-2-2z') + '<circle cx="12" cy="13" r="3.2"/>',
+  panel: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>' + p('M14.5 4.5v15'),
 } as const;
 export type VxIconName = keyof typeof VX;
 

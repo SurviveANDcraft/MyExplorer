@@ -15,6 +15,6 @@ export default defineConfig({
     target: 'chrome110',
     sourcemap: false,
     // The floating "Search from anywhere" box is its own small page.
-    rollupOptions: { input: { main: 'index.html', search: 'search.html' } },
+    rollupOptions: { input: { main: 'index.html', search: 'search.html', vxo: 'vxo.html' } },
   },
 });

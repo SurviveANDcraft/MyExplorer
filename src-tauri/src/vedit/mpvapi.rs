@@ -56,6 +56,8 @@ pub struct Api {
     pub wakeup: unsafe extern "C" fn(Handle),
     pub error_string: unsafe extern "C" fn(i32) -> *const c_char,
     pub terminate_destroy: unsafe extern "C" fn(Handle),
+    pub get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
+    pub free: unsafe extern "C" fn(*mut c_void),
 }
 // SAFETY: plain function pointers into a DLL that stays loaded for the process lifetime.
 unsafe impl Send for Api {}
@@ -99,6 +101,8 @@ fn load() -> Option<Api> {
             wakeup: f!("mpv_wakeup"),
             error_string: f!("mpv_error_string"),
             terminate_destroy: f!("mpv_terminate_destroy"),
+            get_property_string: f!("mpv_get_property_string"),
+            free: f!("mpv_free"),
         })
     }
 }
@@ -181,6 +185,22 @@ impl Mpv {
         let (n, v) = (cstr(name), cstr(value));
         // SAFETY: valid C strings for the duration of the call.
         unsafe { (api.set_property_string)(self.h(), n.as_ptr(), v.as_ptr()) }
+    }
+
+    /// A property as text (None if unavailable).
+    pub fn get(&self, name: &str) -> Option<String> {
+        let api = api().ok()?;
+        let n = cstr(name);
+        // SAFETY: valid C string; the returned buffer is owned by mpv and freed with mpv_free.
+        unsafe {
+            let p = (api.get_property_string)(self.h(), n.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let s = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (api.free)(p as *mut c_void);
+            Some(s)
+        }
     }
 
     pub fn observe(&self, id: u64, name: &str, fmt: i32) {

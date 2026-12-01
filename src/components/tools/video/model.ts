@@ -21,7 +21,38 @@ export interface Ann {
   /** Font size (text) or stroke width (arrow, rect), in picture pixels. */
   size: number;
   text: string;
+  // Optional style (missing = the defaults in style.ts, so older documents stay valid).
+  /** 0..1 */
+  opacity?: number;
+  /** Seconds. */
+  fadeIn?: number;
+  fadeOut?: number;
+  /** Box and blur. */
+  shape?: 'rect' | 'ellipse';
+  /** Box: fill colour (null = outline only), its opacity 0..1, corner radius 0..100 (%). */
+  fill?: string | null;
+  fillOpacity?: number;
+  radius?: number;
+  /** Arrow: arrowhead (false = a plain line), dashed. */
+  head?: boolean;
+  dash?: boolean;
+  /** Text: weight, background plate colour (null = none) and its opacity, alignment. */
+  weight?: number;
+  bg?: string | null;
+  bgOpacity?: number;
+  align?: 'left' | 'center' | 'right';
+  /** Blur: method, strength 0..100, soft edge 0..100. Solid uses `color`. */
+  blur?: 'blur' | 'pixelate' | 'solid';
+  strength?: number;
+  feather?: number;
 }
+/** Colour adjustment, every slider -100..100 (sharpen and vignette 0..100). */
+export interface Adjust {
+  exposure: number; contrast: number; saturation: number; vibrance: number;
+  temperature: number; tint: number; highlights: number; shadows: number;
+  sharpen: number; vignette: number;
+}
+export const ADJUST0: Adjust = { exposure: 0, contrast: 0, saturation: 0, vibrance: 0, temperature: 0, tint: 0, highlights: 0, shadows: 0, sharpen: 0, vignette: 0 };
 export type Aspect = 'original' | 'free' | '16:9' | '9:16' | '1:1' | '4:5' | '4:3';
 export type Rotation = 0 | 90 | 180 | 270;
 export type OutSize = 'original' | '2160' | '1080' | '720' | '480' | 'custom';
@@ -39,6 +70,14 @@ export interface Doc {
   /** Custom output height (width follows the picture's aspect). */
   customH: number;
   quality: Quality;
+  /** Colour adjustment (all zero = untouched). */
+  adjust?: Adjust;
+  /** The look (preset) the adjustment came from, and its intensity 0..100. */
+  look?: { key: string; amount: number } | null;
+  /** Audio gain 0..1 and fades in seconds. */
+  volume?: number;
+  afadeIn?: number;
+  afadeOut?: number;
 }
 
 export const emptyDoc = (dur: number): Doc => ({

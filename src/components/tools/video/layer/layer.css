@@ -1,0 +1,50 @@
+/* The editing layer over the video: everything here sits on a transparent window. */
+.L { position: fixed; inset: 0; user-select: none; -webkit-user-select: none; touch-action: none; font: 12px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.L-canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
+.L-sel, .L-hover, .L-blur, .L-crop, .L-guide, .L-caret, .L-tsel, .L-grip { position: absolute; box-sizing: border-box; }
+.L-hover { border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent); border-radius: 2px; pointer-events: none; }
+.L-blur { border: 1px dashed rgba(255, 255, 255, 0.55); outline: 1px dashed rgba(0, 0, 0, 0.35); outline-offset: -2px; pointer-events: none; }
+.L-blur.ellipse { border-radius: 50%; }
+.L-sel { border: 1.5px solid var(--accent); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25); pointer-events: none; }
+.L-sel.editing { border-style: dashed; }
+.L-grip { width: 10px; height: 10px; margin: -5px 0 0 -5px; background: #fff; border: 1.5px solid var(--accent); border-radius: 2.5px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); pointer-events: auto; }
+.L-grip::before { content: ""; position: absolute; inset: -6px; } /* bigger hit area */
+.L-pt { border-radius: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; cursor: move; }
+.L-g-nw { left: 0; top: 0; } .L-g-n { left: 50%; top: 0; } .L-g-ne { left: 100%; top: 0; }
+.L-g-e { left: 100%; top: 50%; } .L-g-se { left: 100%; top: 100%; } .L-g-s { left: 50%; top: 100%; }
+.L-g-sw { left: 0; top: 100%; } .L-g-w { left: 0; top: 50%; }
+/* Tiny boxes: keep corners only, so the box itself stays grabbable. */
+.L-sel.small .L-g-n, .L-sel.small .L-g-s, .L-sel.small .L-g-e, .L-sel.small .L-g-w { display: none; }
+.L-guide { pointer-events: none; background: #ff2d87; }
+.L-guide.v { width: 1px; margin-left: -0.5px; }
+.L-guide.h { height: 1px; margin-top: -0.5px; }
+.L-caret { width: 2px; margin-left: -1px; pointer-events: none; animation: L-blink 1.05s steps(1) infinite; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.4); }
+.L.dragging .L-caret { animation: none; }
+@keyframes L-blink { 50% { opacity: 0; } }
+.L-tsel { background: color-mix(in srgb, var(--accent) 45%, transparent); pointer-events: none; }
+/* Crop */
+.L-dim { position: absolute; left: 0; top: 0; pointer-events: none; }
+.L-dim path { fill: rgba(0, 0, 0, 0.55); }
+.L-crop { border: 1px solid rgba(255, 255, 255, 0.9); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); cursor: move; }
+.L-thirds { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.15s; }
+.L-crop.dragging .L-thirds { opacity: 1; }
+.L-thirds i { position: absolute; background: rgba(255, 255, 255, 0.45); }
+.L-thirds i:nth-child(1) { left: 33.333%; top: 0; bottom: 0; width: 1px; }
+.L-thirds i:nth-child(2) { left: 66.667%; top: 0; bottom: 0; width: 1px; }
+.L-thirds i:nth-child(3) { top: 33.333%; left: 0; right: 0; height: 1px; }
+.L-thirds i:nth-child(4) { top: 66.667%; left: 0; right: 0; height: 1px; }
+.L-cc { position: absolute; width: 22px; height: 22px; }
+.L-cc::after { content: ""; position: absolute; width: 16px; height: 16px; border: 0 solid #fff; filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.6)); }
+.L-cc-nw { left: -4px; top: -4px; } .L-cc-nw::after { left: 0; top: 0; border-width: 3px 0 0 3px; }
+.L-cc-ne { right: -4px; top: -4px; } .L-cc-ne::after { right: 0; top: 0; border-width: 3px 3px 0 0; }
+.L-cc-sw { left: -4px; bottom: -4px; } .L-cc-sw::after { left: 0; bottom: 0; border-width: 0 0 3px 3px; }
+.L-cc-se { right: -4px; bottom: -4px; } .L-cc-se::after { right: 0; bottom: 0; border-width: 0 3px 3px 0; }
+.L-ce { position: absolute; }
+.L-ce::after { content: ""; position: absolute; background: #fff; border-radius: 2px; box-shadow: 0 0 1px rgba(0, 0, 0, 0.6); }
+.L-ce-n, .L-ce-s { left: 22px; right: 22px; height: 14px; }
+.L-ce-n { top: -7px; } .L-ce-s { bottom: -7px; }
+.L-ce-n::after, .L-ce-s::after { left: 50%; top: 5.5px; width: 22px; height: 3px; margin-left: -11px; }
+.L-ce-e, .L-ce-w { top: 22px; bottom: 22px; width: 14px; }
+.L-ce-e { right: -7px; } .L-ce-w { left: -7px; }
+.L-ce-e::after, .L-ce-w::after { top: 50%; left: 5.5px; height: 22px; width: 3px; margin-top: -11px; }
+.L-size { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); padding: 2px 7px; border-radius: 5px; background: rgba(0, 0, 0, 0.65); color: #fff; font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }

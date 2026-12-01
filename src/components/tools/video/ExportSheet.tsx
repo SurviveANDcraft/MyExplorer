@@ -6,7 +6,7 @@ import { baseName, fmtSize, parentOf } from '../../../lib/fs';
 import { popIn } from '../../../lib/motion';
 import type { Editor } from './editor';
 import { even, fmtTime, keptLength, OutSize, Quality, Seg } from './model';
-import { annPng } from './render';
+import { lookSpec, looksChanged } from './exportfx';
 import { VxIcon } from './icons';
 import { GIF_FPS, GIF_MAX_SECONDS, GIF_WIDTHS, gifDims, LIMITS, sizePlan } from './exportPlan';
 
@@ -53,7 +53,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   // Only cuts (and maybe muting) → a stream copy is possible, if every cut is on a keyframe
   // (each clip starts on one, and ends where one begins; the video's own ends are free). Clips
   // are cut one by one and joined, so their order on the timeline doesn't matter.
-  const trimOnly = () => !gif() && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original';
+  const trimOnly = () => !gif() && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original' && !looksChanged(ed);
   const cuts = createMemo(() => {
     const out: { seg: number; end: boolean; t: number }[] = [];
     const last = ed.dur() - ed.frame() * 0.5;
@@ -153,7 +153,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
       const sl = keptLength(sample) / (d().speed || 1);
       if (!sl) return null;
       try {
-        const spec = buildSpec(sample, gifDims(base(), gifW()), true);
+        const spec = await buildSpec(sample, gifDims(base(), gifW()), true);
         const bytes = await invoke('vedit_sample_size', { spec });
         return (bytes * outLen()) / sl;
       } catch { return null; }
@@ -176,26 +176,15 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   });
   onCleanup(() => { off.then((f) => f()).catch(() => {}); if (phase().k === 'running') invoke('vedit_cancel', { job }).catch(() => {}); });
 
-  function buildSpec(segs: Seg[], o: { w: number; h: number }, sample = false): VideoExportSpec {
+  async function buildSpec(segs: Seg[], o: { w: number; h: number }, sample = false): Promise<VideoExportSpec> {
     const c = d().crop;
-    const ox = c?.x ?? 0, oy = c?.y ?? 0;
     const s = o.w / base().w;
-    const overlays: VideoExportSpec['overlays'] = [];
-    const blurs: VideoExportSpec['blurs'] = [];
-    for (const a of d().anns) {
-      if (a.kind === 'blur') {
-        const x0 = Math.min(a.x, a.x + a.w), y0 = Math.min(a.y, a.y + a.h);
-        blurs.push({ x: Math.round((x0 - ox) * s), y: Math.round((y0 - oy) * s), w: Math.round(Math.abs(a.w) * s), h: Math.round(Math.abs(a.h) * s), start: a.start, end: a.end });
-      } else {
-        const png = annPng(a, s, ox, oy);
-        if (png) overlays.push({ ...png, start: a.start, end: a.end });
-      }
-    }
+    const look = await lookSpec(ed, s);
     const L = limitBytes();
     return {
       job: sample ? Math.floor(Math.random() * 1e12) + 1 : job, src: ed.path, segments: segs.map((x) => [x.a, x.b] as [number, number]), lossless: !gif() && lossless(),
       rotate: d().rotate, crop: c ? [Math.round(c.x), Math.round(c.y), Math.round(c.w), Math.round(c.h)] : null,
-      width: o.w, height: o.h, mute: d().mute, audio: !!ed.st()?.audio, speed: d().speed, fps: ed.fps(), bitrate: bitrate(), overlays, blurs,
+      width: o.w, height: o.h, mute: d().mute, audio: !!ed.st()?.audio, speed: d().speed, fps: ed.fps(), bitrate: bitrate(), ...look,
       ...(gif() ? { format: 'gif' as const, gifFps: Math.min(gifFps(), Math.round(ed.fps())) } : {}),
       ...(!gif() && !lossless() && L ? { maxBytes: L, audioBitrate: audioBitrate() } : {}),
     };
@@ -204,7 +193,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   async function run() {
     if (gif() && gifTooLong()) return;
     job = Date.now();
-    const spec = buildSpec(segments(), outDims());
+    const spec = await buildSpec(segments(), outDims());
     if (ed.playing()) ed.player.ctl('pause');
     setNote(null);
     setPhase({ k: 'running', frac: 0, eta: -1, finishing: false });
@@ -289,6 +278,9 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 </Show>
                 <Show when={kf() === null}><div class="vx-hint">Couldn't check the keyframes, so the video will be re-encoded.</div></Show>
               </div>
+            </Show>
+            <Show when={looksChanged(ed) && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original'}>
+              <div class="vx-hint">Colour and sound changes are applied by re-encoding, so a lossless copy isn't possible.</div>
             </Show>
             <Show when={!gif() && !lossless()}>
               <div class="vx-row">

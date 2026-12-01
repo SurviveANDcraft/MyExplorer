@@ -5,9 +5,13 @@
 //! - `surface`: the video window: forwards the mouse to the page, cuts holes for popups.
 //! - `thumbs`: timeline filmstrip (headless libmpv, disk-cached).
 //! - `export`: lossless cut or re-encode through the bundled FFmpeg.
+//! - `fx`: colour adjustment and redaction boxes (mpv shader for the preview, same maths for export).
+//! - `ovl`: the transparent editing layer window laid over the video.
 
 mod export;
+mod fx;
 mod mpvapi;
+mod ovl;
 mod player;
 mod surface;
 mod thumbs;
@@ -30,6 +34,9 @@ pub struct Opened {
 #[tauri::command]
 pub async fn vedit_open(path: String) -> AppResult<Opened> {
     let o = player::open(path).await?;
+    if let Err(e) = fx::attach(o.id) {
+        eprintln!("[vedit] effects unavailable: {}", e.message);
+    }
     // Warm the encoder probe and tidy the thumbnail cache while the user looks at the video.
     std::thread::spawn(|| {
         let _ = export::engine();
@@ -189,4 +196,46 @@ pub fn vedit_cursor(id: u32, cursor: String) -> AppResult<()> {
 #[tauri::command]
 pub fn vedit_clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
     player::clip(id, holes)
+}
+/// Colour, vignette, sharpening and redaction boxes for the preview (see fx.rs).
+#[tauri::command]
+pub async fn vedit_fx(id: u32, spec: fx::FxSpec, pos: f64) {
+    // Off the UI thread: mpv may take a few ms to accept the change while it renders.
+    fx::set(id, spec, pos)
+}
+
+/// Place (and show or hide) the editing layer window over the stage: client-area physical px.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn vedit_ovl(app: tauri::AppHandle, id: u32, x: i32, y: i32, w: i32, h: i32, show: bool) -> AppResult<()> {
+    ovl::place(app, id, x, y, w, h, show).await
+}
+
+/// Holes [x, y, w, h] (physical px, relative to the layer) where page popups show through.
+#[tauri::command]
+pub fn vedit_ovl_clip(holes: Vec<[i32; 4]>) {
+    ovl::clip(holes)
+}
+
+/// A click on the editing layer: bring the app to the front.
+#[tauri::command]
+pub fn vedit_ovl_activate() {
+    ovl::activate()
+}
+
+#[tauri::command]
+pub fn vedit_ovl_close(app: tauri::AppHandle) {
+    ovl::close(&app)
+}
+
+/// Read-only player property (colour matrix / levels, so the export converts like the preview).
+#[tauri::command]
+pub fn vedit_get(id: u32, name: String) -> AppResult<Option<String>> {
+    player::get_prop(id, &name)
+}
+
+/// Save the edited frame at `t` (source seconds) as `<name>.png` next to the video.
+#[tauri::command]
+pub async fn vedit_frame(spec: export::Spec, t: f64, name: String) -> AppResult<String> {
+    blocking(move || export::frame(spec, t, name)).await
 }
