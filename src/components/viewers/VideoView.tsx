@@ -1,23 +1,12 @@
 import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { invoke, listen } from '../../ipc/invoke';
-import type { VideoCmd, VideoState } from '../../ipc/types';
+import type { AudioPeaks, VideoCmd, VideoState } from '../../ipc/types';
+import { settings } from '../../state/settings';
 import { trackSurface } from './surface';
 import { isEditableVideo, openVideoEditor } from '../tools/video';
+import { fmtTime, Glyph, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, WaveToggle } from './media';
+import { Waveform } from './Waveform';
 
-const store = {
-  get(k: string, d: number) { try { const v = localStorage.getItem(k); return v == null ? d : Number(v); } catch { return d; } },
-  set(k: string, v: number) { try { localStorage.setItem(k, String(v)); } catch { /* private mode */ } },
-};
-// Volume and mute carry over between previews (and launches).
-const [volume, setVolume] = createSignal(store.get('mx.video.volume', 80));
-const [muted, setMuted] = createSignal(store.get('mx.video.muted', 0) === 1);
-
-const fmtTime = (t: number, long: boolean) => {
-  t = Math.max(0, Math.floor(t));
-  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
-  const ss = String(s).padStart(2, '0');
-  return long || h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
-};
 const CODECS: [RegExp, string][] = [
   [/hevc|h\.?265/i, 'HEVC'], [/h\.?264|avc/i, 'H.264'], [/prores/i, 'ProRes'], [/av1/i, 'AV1'], [/vp9/i, 'VP9'], [/vp8/i, 'VP8'],
   [/dnx/i, 'DNxHD'], [/mpeg-?4|mpeg4/i, 'MPEG-4'], [/mpeg-?2/i, 'MPEG-2'], [/wmv|vc-?1/i, 'WMV'], [/cineform|cfhd/i, 'CineForm'],
@@ -32,15 +21,6 @@ const resLabel = (w: number, h: number) => {
   if (l >= 2500 && sh >= 1400) return '1440p';
   return `${sh >= 1070 && sh <= 1090 ? 1080 : sh >= 710 && sh <= 730 ? 720 : sh}p`;
 };
-
-const Glyph = (p: { d: string; size?: number }) => (
-  <svg width={p.size ?? 16} height={p.size ?? 16} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d={p.d} /></svg>
-);
-const PLAY = 'M4.5 2.9v10.2c0 .6.7 1 1.2.6l7.6-5.1a.75.75 0 0 0 0-1.2L5.7 2.3c-.5-.4-1.2 0-1.2.6Z';
-const PAUSE = 'M4 2.5h2.5v11H4zM9.5 2.5H12v11H9.5z';
-const REPLAY = 'M8 2.5a5.5 5.5 0 1 1-5.2 3.7l1.4.5A4 4 0 1 0 8 4v2L4.8 3.2 8 .5v2Z';
-const VOL = 'M2 6h2.5L8 3v10L4.5 10H2zM10.2 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.3 3.1a7 7 0 0 1 0 9.8l-1-1a5.6 5.6 0 0 0 0-7.8z';
-const MUTE = 'M2 6h2.5L8 3v10L4.5 10H2zM10 6l1 -1 1.5 1.5L14 5l1 1-1.5 1.5L15 9l-1 1-1.5-1.5L11 10l-1-1 1.5-1.5z';
 
 export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () => void }) {
   let stage: HTMLDivElement | undefined;
@@ -103,15 +83,29 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
   onMount(() => window.addEventListener('keydown', onKey, true));
   onCleanup(() => window.removeEventListener('keydown', onKey, true));
 
-  const toggleMute = () => { const m = !muted(); setMuted(m); store.set('mx.video.muted', m ? 1 : 0); ctl('mute', m ? 1 : 0); };
+  const toggleMute = () => { const m = !muted(); setMuted(m); ctl('mute', m ? 1 : 0); };
   const setVol = (v: number) => {
-    setVolume(v); store.set('mx.video.volume', v); ctl('volume', v);
+    setVolume(v); ctl('volume', v);
     if (muted() && v > 0) toggleMute();
   };
 
   const dur = () => st()?.dur ?? 0;
   const pos = () => scrub() ?? st()?.pos ?? 0;
   const pct = () => (dur() ? Math.min(100, (pos() / dur()) * 100) : 0);
+
+  let lastScrub = 0;
+  const seek = (t: number, phase: 'start' | 'move' | 'end') => {
+    if (phase === 'start') { setScrub(t); ctl('scrub', t); return; }
+    if (phase === 'move') {
+      setScrub(t);
+      const now = performance.now();
+      if (now - lastScrub > 40) { lastScrub = now; ctl('scrub', t); }
+      return;
+    }
+    ctl('seek', t);
+    // Keep showing the target until mpv reports the new position.
+    setTimeout(() => setScrub(null), 120);
+  };
   let bar: HTMLDivElement | undefined;
   const seekAt = (e: PointerEvent) => {
     const b = bar!.getBoundingClientRect();
@@ -121,24 +115,16 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
     if (!dur()) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    const t = seekAt(e);
-    setScrub(t);
-    ctl('scrub', t);
+    seek(seekAt(e), 'start');
   };
-  let lastScrub = 0;
-  const onSeekMove = (e: PointerEvent) => {
-    if (scrub() == null) return;
-    const t = seekAt(e);
-    setScrub(t);
-    const now = performance.now();
-    if (now - lastScrub > 40) { lastScrub = now; ctl('scrub', t); }
-  };
-  const onSeekUp = (e: PointerEvent) => {
-    if (scrub() == null) return;
-    ctl('seek', seekAt(e));
-    // Keep showing the target until mpv reports the new position.
-    setTimeout(() => setScrub(null), 120);
-  };
+  const onSeekMove = (e: PointerEvent) => { if (scrub() != null) seek(seekAt(e), 'move'); };
+  const onSeekUp = (e: PointerEvent) => { if (scrub() != null) seek(seekAt(e), 'end'); };
+
+  // Opt-in waveform: offered once mpv reports an audio track; hidden if the file has none.
+  const hasAudio = () => !!st()?.audio;
+  const peaks = usePeaks(() => (settings.previewWaveform && hasAudio() ? p.path : null), dur);
+  const wave = () => { const s = peaks(); return typeof s === 'object' ? (s as AudioPeaks) : null; };
+  const playing = () => { const s = st(); return !!s && !s.paused && !s.ended && !s.buffering && scrub() == null; };
 
   const meta = () => {
     const s = st();
@@ -154,22 +140,28 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
           <div class="vid-msg">Can't play this video{failed() && failed() !== 'Unsupported' ? ` (${failed()})` : ''}</div>
         </Show>
       </div>
+      <Show when={settings.previewWaveform && wave()}>
+        {(w) => <div class="wf-row"><Waveform peaks={w()} dur={dur} pos={pos} playing={playing} onSeek={seek} /></div>}
+      </Show>
       <div class="vid-bar">
         <button class="vid-btn" aria-label={st()?.paused || st()?.ended ? 'Play' : 'Pause'} onClick={() => ctl('toggle')} disabled={!st()?.loaded}>
           <Glyph d={st()?.ended ? REPLAY : st()?.paused ? PLAY : PAUSE} />
         </button>
         <span class="vid-time num">{fmtTime(pos(), long())}</span>
-        <div class="vid-seek" ref={bar} onPointerDown={onSeekDown} onPointerMove={onSeekMove} onPointerUp={onSeekUp} onPointerCancel={onSeekUp}
-          classList={{ 'is-scrubbing': scrub() != null }} role="slider" aria-label="Seek" aria-valuemin={0} aria-valuemax={Math.round(dur())} aria-valuenow={Math.round(pos())}>
-          <div class="vid-seek-track"><div class="vid-seek-fill" style={{ width: `${pct()}%` }} /></div>
-          <div class="vid-seek-knob" style={{ left: `${pct()}%` }} />
-        </div>
+        <Show when={!(settings.previewWaveform && wave())} fallback={<div class="vid-spacer" />}>
+          <div class="vid-seek" ref={bar} onPointerDown={onSeekDown} onPointerMove={onSeekMove} onPointerUp={onSeekUp} onPointerCancel={onSeekUp}
+            classList={{ 'is-scrubbing': scrub() != null }} role="slider" aria-label="Seek" aria-valuemin={0} aria-valuemax={Math.round(dur())} aria-valuenow={Math.round(pos())}>
+            <div class="vid-seek-track"><div class="vid-seek-fill" style={{ width: `${pct()}%` }} /></div>
+            <div class="vid-seek-knob" style={{ left: `${pct()}%` }} />
+          </div>
+        </Show>
         <span class="vid-time vid-dur num">{dur() ? fmtTime(dur(), long()) : '–:––'}</span>
         <div class="vid-vol">
           <button class="vid-btn" aria-label={muted() ? 'Unmute' : 'Mute'} onClick={toggleMute}><Glyph d={muted() || volume() === 0 ? MUTE : VOL} /></button>
           <input class="vid-vol-range" type="range" min="0" max="100" step="1" value={muted() ? 0 : volume()} aria-label="Volume"
             style={{ '--v': `${muted() ? 0 : volume()}%` }} onInput={(e) => setVol(Number(e.currentTarget.value))} />
         </div>
+        <Show when={hasAudio() && peaks() !== 'none'}><WaveToggle /></Show>
         <Show when={p.mode === 'look' && meta()}><span class="vid-meta">{meta()}</span></Show>
         <Show when={isEditableVideo(p.path)}>
           <button class="vid-btn" aria-label="Edit video" data-tip="Edit video: trim, crop, annotate" onClick={() => openVideoEditor(p.path)}>

@@ -145,6 +145,8 @@ pub struct VideoState {
     pub height: i64,
     pub fps: f64,
     pub codec: String,
+    /// The file has an audio track.
+    pub audio: bool,
     pub error: Option<String>,
 }
 
@@ -319,6 +321,7 @@ async fn create() -> AppResult<Arc<Player>> {
         ("video-params/h", FMT_INT64),
         ("container-fps", FMT_DOUBLE),
         ("video-codec", FMT_STRING),
+        ("audio-codec-name", FMT_STRING),
     ]
     .iter()
     .enumerate()
@@ -378,6 +381,7 @@ fn event_loop(p: Arc<Player>) {
                             String::new()
                         }
                     }
+                    "audio-codec-name" => s.audio = prop.format == FMT_STRING && !prop.data.is_null(),
                     _ => {}
                 }
                 drop(s);

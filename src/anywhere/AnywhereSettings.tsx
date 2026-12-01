@@ -1,26 +1,13 @@
-// Settings → Windows → "Search from anywhere": one opt-in switch for the global shortcut,
-// with staying in the tray and starting with Windows as its sub-options.
+// Settings → Windows → "Search from anywhere": one switch (on by default, see enable.ts) for the
+// global shortcut, with staying in the tray and starting with Windows as its sub-options.
 import { createSignal, JSX, onCleanup, onMount, Show } from 'solid-js';
 import { commandsForChord, eventChord, getCommand, keyCapture, prettyChord } from '../commands/registry';
 import { invoke, IS_TAURI } from '../ipc/invoke';
 import type { AnywhereConfig, AnywhereStatus } from '../ipc/types';
 import { Icon } from '../lib/icons';
-import { setSettings, settings } from '../state/settings';
+import { settings } from '../state/settings';
+import { anywhereConfig, applyAnywhere, pickDefaultKey } from './enable';
 import './settings.css';
-
-/**
- * Default shortcut, first one free on this PC. Ctrl+Alt+Space: no Windows or common-app
- * meaning (Alt+Space is the window menu, Ctrl+Space and Ctrl+Shift+Space belong to IMEs and
- * Office, Win+… combinations to Windows and PowerToys).
- */
-const CANDIDATES = ['Ctrl+Alt+Space', 'Ctrl+Shift+Alt+Space', 'Ctrl+Shift+Alt+F'];
-const MODS: Record<string, number> = { Alt: 1, Ctrl: 2, Shift: 4, Win: 8 };
-const hk = (chord: string) => {
-  const parts = chord.split('+');
-  const key = parts.pop()!;
-  const vk = key === 'Space' ? 0x20 : /^[A-Z0-9]$/.test(key) ? key.charCodeAt(0) : 0;
-  return { mods: parts.reduce((m, p) => m | (MODS[p] ?? 0), 0), vk };
-};
 
 function Field(p: { label: string; hint?: JSX.Element; sub?: boolean; children: JSX.Element }) {
   return (
@@ -41,33 +28,20 @@ export function AnywhereSettings() {
   /** A shortcut refused before it reached Windows (used inside MyExplorer). */
   const [local, setLocal] = createSignal<string | null>(null);
 
-  const config = (patch: Partial<AnywhereConfig> = {}): AnywhereConfig => ({
-    enabled: settings.anywhere, hotkey: settings.anywhereKey, tray: settings.anywhereTray, startup: settings.anywhereStartup, ...patch,
-  });
+  const config = anywhereConfig;
   async function apply(c: AnywhereConfig) {
     setBusy(true);
     try {
-      const s = await invoke('anywhere_apply', { config: c });
-      setSt(s);
-      // Windows refused a new shortcut: the previous one is still the one in use.
-      setSettings({ anywhere: c.enabled, anywhereKey: s.hotkey, anywhereTray: c.tray, anywhereStartup: c.startup });
+      setSt(await applyAnywhere(c));
     } catch (e) {
       setSt((s) => (s ? { ...s, error: String((e as { message?: string }).message ?? e) } : s));
     } finally { setBusy(false); }
   }
 
-  async function pickDefault(): Promise<string> {
-    for (const c of CANDIDATES) {
-      if (commandsForChord(c).length) continue;
-      if (await invoke('hotkey_free', hk(c)).catch(() => false)) return c;
-    }
-    return CANDIDATES[0];
-  }
-
   async function setEnabled(on: boolean) {
     setLocal(null);
     if (!on) return apply(config({ enabled: false }));
-    const hotkey = settings.anywhereKey || (await pickDefault());
+    const hotkey = settings.anywhereKey || (await pickDefaultKey());
     return apply(config({ enabled: true, hotkey }));
   }
 

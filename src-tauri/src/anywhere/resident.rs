@@ -73,6 +73,53 @@ fn park(app: &AppHandle) {
     let _ = w.hide();
     // The page saves its state and reloads into a fresh, hidden start page (see main_boot).
     let _ = w.emit_to(MAIN, "app:park", ());
+    first_park_hint(app);
+}
+
+/// The first time closing the window leaves the app in the tray, say so once (a quiet Windows
+/// notification from the tray icon), with where to turn it off.
+fn first_park_hint(app: &AppHandle) {
+    let marker = crate::util::data_dir().join("tray-hint-shown");
+    if marker.exists() {
+        return;
+    }
+    let Some(tray) = app.tray_by_id(TRAY) else { return };
+    let Ok(hwnd) = tray.with_inner_tray_icon(|t| t.window_handle() as isize) else { return };
+    let key = super::STATE.lock().config.hotkey.clone();
+    let body = if key.is_empty() {
+        "Closing the window keeps it ready in the notification area. To change this, go to Settings › Windows › Search from anywhere.".to_string()
+    } else {
+        format!("It stays in the notification area so {key} can search from anywhere. To change this, go to Settings › Windows › Search from anywhere.")
+    };
+    if balloon(hwnd, "MyExplorer is still running", &body) {
+        let _ = std::fs::write(marker, b"");
+    }
+}
+
+/// Show a notification balloon on the tray icon owned by `hwnd`. Each tray icon has its own
+/// window, but its id is private to the tray crate (a small per-process counter), so try the
+/// first ids: modifying an icon that isn't there fails without side effects.
+fn balloon(hwnd: isize, title: &str, body: &str) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{Shell_NotifyIconW, NIF_INFO, NIIF_NONE, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW};
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: HWND(hwnd as *mut _),
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_NONE | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    let copy = |dst: &mut [u16], s: &str| {
+        let w: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
+        dst[..w.len()].copy_from_slice(&w);
+    };
+    copy(&mut nid.szInfoTitle, title);
+    copy(&mut nid.szInfo, body);
+    (1..=64).any(|id| {
+        nid.uID = id;
+        // SAFETY: nid is fully initialised; the call only reads it.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() }
+    })
 }
 
 /// Called by the main page at every boot.

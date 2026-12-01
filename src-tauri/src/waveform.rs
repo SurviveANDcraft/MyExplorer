@@ -401,13 +401,39 @@ mod tests {
         assert_eq!(p.peaks[0].iter().filter(|&&v| v > 0.0).count(), 1);
     }
 
-    /// Manual timing: `MX_WF_FILE=<audio> cargo test waveform::tests::timing -- --ignored --nocapture`.
+    /// Manual timing: `MX_WF_FILE=<audio> LOCALAPPDATA=<scratch> cargo test waveform::tests::timing -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn timing() {
         let path = std::env::var("MX_WF_FILE").expect("MX_WF_FILE");
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();
         let p = decode(&path, 100.0, &AtomicBool::new(false)).unwrap();
-        println!("{path}: {:.0} ms, {:.1} s, {} ch, {} /s, {} buckets", t.elapsed().as_secs_f64() * 1000.0, p.duration, p.channels, p.per_second, p.peaks[0].len());
+        println!("decode: {:.0} ms, {:.1} s, {} ch, {} /s, {} buckets", ms(t), p.duration, p.channels, p.per_second, p.peaks[0].len());
+        // Two concurrent requests share one decode; then memory and disk hits.
+        let t = Instant::now();
+        let a = std::thread::spawn({
+            let path = path.clone();
+            move || peaks(&path, 50.0).map(|p| Arc::as_ptr(&p) as usize)
+        });
+        let b = peaks(&path, 50.0).map(|p| Arc::as_ptr(&p) as usize);
+        let a = a.join().unwrap();
+        println!("2 concurrent: {:.0} ms, shared result: {}", ms(t), a.is_ok() && a.as_ref().ok() == b.as_ref().ok());
+        let t = Instant::now();
+        peaks(&path, 50.0).unwrap();
+        println!("memory hit: {:.2} ms", ms(t));
+        MEMORY.lock().clear();
+        let t = Instant::now();
+        peaks(&path, 50.0).unwrap();
+        println!("disk hit: {:.1} ms", ms(t));
+        // A cancelled decode stops right away.
+        let t = Instant::now();
+        let c = std::thread::spawn({
+            let path = path.clone();
+            move || peaks(&path, 20.0).err().map(|e| e.code)
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        cancel(&path, 20.0);
+        println!("cancelled: {:?} after {:.0} ms", c.join().unwrap(), ms(t));
     }
 }

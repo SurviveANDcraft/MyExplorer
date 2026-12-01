@@ -139,8 +139,6 @@
 .pv-pdf { width: 100%; height: 100%; border: 0; background: #fff; min-height: 320px; }
 .pv-text { margin: 0; padding: 12px 14px; overflow: auto; font: 12px / 1.55 var(--font-mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; tab-size: 4; }
 .pv-icon { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; min-height: 180px; }
-.pv-audio { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding-bottom: 20px; }
-.pv-audio audio { width: calc(100% - 32px); }
 .pv-note { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-sm); text-align: center; max-width: 280px; padding: 12px; }
 .pv-font { padding: 20px; display: flex; flex-direction: column; gap: 10px; overflow: auto; font-size: 18px; color: var(--text); user-select: text; }
 .pv-font-big { font-size: 72px; line-height: 1; }

@@ -480,6 +480,8 @@ export type VideoCmd = 'toggle' | 'play' | 'pause' | 'scrub' | 'seek' | 'skip' |
 export interface VideoState {
   id: number; gen: number; pos: number; dur: number; paused: boolean; volume: number; muted: boolean;
   ended: boolean; loaded: boolean; buffering: boolean; width: number; height: number; fps: number; codec: string; error: string | null;
+  /** The file has an audio track. */
+  audio: boolean;
 }
 
 // ── Video editor ─────────────────────────────────────────────────────────────

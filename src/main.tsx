@@ -15,6 +15,7 @@ import { initSettings, settings } from './state/settings';
 import { loadSystem } from './state/system';
 import { discardTab, expectSelection, newTab } from './state/tabs';
 import { bootMode, initParking, showWhenPainted } from './anywhere/bridge';
+import { enableByDefault } from './anywhere/enable';
 import { initUpdater } from './state/updater';
 import { initSession } from './state/session';
 
@@ -54,6 +55,7 @@ async function boot() {
     }));
     // Fire-and-forget: a failed or slow check must never delay startup.
     initUpdater();
+    enableByDefault();
   }
 }
 boot();

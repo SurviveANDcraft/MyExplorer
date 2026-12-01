@@ -40,8 +40,12 @@ export interface Settings {
   recentSearches: SavedSearch[];
   /** Split view: left pane's share of the width (0–1). */
   splitRatio: number;
-  /** Search from anywhere: a global shortcut opens a search box over any app. Off by default. */
+  /** Search from anywhere: a global shortcut opens a search box over any app. Switched on once by default (see anywhere/enable.ts). */
   anywhere: boolean;
+  /** `anywhere` is a decision (the user's, or the one-time default): never switched on again by default. */
+  anywhereSet: boolean;
+  /** Preview: waveform seek bar for audio and video. Off by default. */
+  previewWaveform: boolean;
   /** Its shortcut ("Ctrl+Alt+Space"); '' until first enabled. */
   anywhereKey: string;
   /** Closing the window keeps MyExplorer in the notification area (so the shortcut works). */
@@ -85,6 +89,8 @@ export const DEFAULTS: Settings = {
   recentSearches: [],
   splitRatio: 0.5,
   anywhere: false,
+  anywhereSet: false,
+  previewWaveform: false,
   anywhereKey: '',
   anywhereTray: true,
   anywhereStartup: true,
@@ -108,13 +114,21 @@ function luminance(hex: string) {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 
+const [loaded, setLoaded] = createSignal(false);
+/** The saved settings were read (or there were none yet); false if reading them failed. */
+export const settingsLoaded = loaded;
+
 export async function initSettings() {
   try {
     const raw = await invoke('load_settings');
     if (raw) {
       const saved = JSON.parse(raw) as Partial<Settings>;
+      // Saved before `anywhereSet` existed: a shortcut is only ever recorded by switching the
+      // feature on, so without one the switch was never touched.
+      if (saved.anywhereSet === undefined) saved.anywhereSet = !!(saved.anywhere || saved.anywhereKey);
       setSettings(reconcile({ ...structuredClone(DEFAULTS), ...saved, columns: { ...DEFAULTS.columns, ...saved.columns }, defaultView: { ...DEFAULTS.defaultView, ...saved.defaultView } }));
     }
+    setLoaded(true);
   } catch { /* keep defaults; a toast is not possible before render */ }
 
   const mq = matchMedia('(prefers-color-scheme: dark)');

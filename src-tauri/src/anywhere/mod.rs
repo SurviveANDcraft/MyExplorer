@@ -1,5 +1,6 @@
 //! "Search from anywhere": a global hotkey opens a floating search box over any app, backed by
-//! the same index as the app. Opt-in; when on, the process can stay resident in the
+//! the same index as the app. On by default (the UI switches it on once, see
+//! src/anywhere/enable.ts); when on, the process can stay resident in the
 //! notification area and start with Windows so the hotkey always works.
 
 mod hotkey;

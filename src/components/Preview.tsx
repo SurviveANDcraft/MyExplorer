@@ -9,6 +9,7 @@ import { FileIcon } from './FileIcon';
 import { PdfView } from './viewers/PdfView';
 import { SheetView } from './viewers/SheetView';
 import { VideoView } from './viewers/VideoView';
+import { AudioView } from './viewers/AudioView';
 import { OFFICE_EXT, OfficeView } from './viewers/OfficeView';
 import { ToolButtons } from './tools/ToolButtons';
 
@@ -150,7 +151,7 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
             <video class="pv-media" src={media()!} controls autoplay onError={() => setMediaFailed(media())} />
           </Match>
           <Match when={kind() === 'audio' && media()}>
-            <div class="pv-audio"><Fallback /><audio src={media()!} controls autoplay onError={() => setMediaFailed(media())} /></div>
+            <AudioView path={p.item.path} src={media()!} mode={p.mode} art={() => <Fallback />} onFail={() => setMediaFailed(media())} />
           </Match>
           <Match when={kind() === 'pdf' && media() && !pdfNative()}>
             <iframe class="pv-pdf" src={media()!} title={p.item.name} />
