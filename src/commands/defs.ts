@@ -129,5 +129,5 @@ function selectedVideo(): string | null {
   if (idx.length !== 1) return null;
   const m = t.model();
   const p = pathAt(m, idx[0]);
-  return !isDir(m.flags[idx[0]]) && !isCloud(m.flags[idx[0]]) && isEditableVideo(p) ? p : null;
+  return !isDir(m.flags[idx[0]]) && !isCloud(m.flags[idx[0]]) && isEditableVideo(p, m.sizes[idx[0]]) ? p : null;
 }

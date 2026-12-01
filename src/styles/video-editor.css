@@ -47,7 +47,7 @@ html.vx-open .app { background: transparent !important; }
 :where(.vx-root) button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* Stage */
-.vx-main { position: relative; min-height: 0; display: flex; }
+.vx-main { position: relative; min-height: 0; display: flex; padding: 12px 16px; background: var(--vx-stage); }
 .vx-stage { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .vx-cover {
   position: absolute; inset: 0; background: var(--vx-stage); display: grid; place-items: center;
@@ -219,19 +219,18 @@ html.vx-open .app { background: transparent !important; }
   pointer-events: auto; cursor: grab; box-shadow: 0 0 0 1px var(--vx-dock);
 }
 .vx-playhead-knob::after { content: ""; position: absolute; inset: -8px -6px; }
-.vx-lanes { display: grid; gap: 3px; margin-top: 6px; max-height: 92px; overflow-y: auto; overflow-x: hidden; }
-.vx-lane { position: relative; height: 22px; }
-.vx-bar {
+.vx-lanes { position: relative; margin-top: 6px; max-height: 72px; overflow-x: hidden; overflow-y: auto; transition: height calc(160ms * var(--speed)) var(--ease-in); }
+.vx-abar {
   position: absolute; left: 0; top: 0; height: 22px; border-radius: 6px; display: flex; align-items: center; gap: 5px; padding: 0 10px;
   background: color-mix(in srgb, var(--c) 26%, var(--vx-dock)); color: var(--text); font-size: var(--fs-xs); font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 60%, transparent); cursor: grab; overflow: hidden; touch-action: none; min-width: 6px;
 }
-.vx-bar.light { background: var(--hover); box-shadow: inset 0 0 0 1px var(--hairline-strong); }
-.vx-bar.sel { box-shadow: inset 0 0 0 2px var(--accent); }
-.vx-bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.vx-bar-e { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
-.vx-bar-s { left: 0; } .vx-bar-en { right: 0; }
-.vx-bar.sel .vx-bar-e::before { content: ""; position: absolute; top: 5px; bottom: 5px; left: 3px; width: 2px; border-radius: 1px; background: var(--accent); }
+.vx-abar.light { background: var(--hover); box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+.vx-abar.sel { box-shadow: inset 0 0 0 2px var(--accent); }
+.vx-abar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.vx-abar-e { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+.vx-abar-s { left: 0; } .vx-abar-en { right: 0; }
+.vx-abar.sel .vx-abar-e::before { content: ""; position: absolute; top: 5px; bottom: 5px; left: 3px; width: 2px; border-radius: 1px; background: var(--accent); }
 .vx-scroll { position: relative; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--hover); }
 .vx-scroll-thumb { position: absolute; top: 0; bottom: 0; border-radius: 2px; background: var(--text-3); min-width: 8px; }
 
@@ -316,3 +315,8 @@ html.vx-open .app { background: transparent !important; }
 @media (prefers-reduced-motion: reduce) {
   .vx-root, .vx-cover, .vx-tile img, .vx-progress span { animation: none !important; transition: none !important; }
 }
+.vx-text-field {
+  height: 28px; width: 220px; min-width: 120px; flex: 0 1 auto; border: 0; border-radius: var(--r-row); padding: 0 10px; margin-right: 6px;
+  background: var(--control); color: var(--text); box-shadow: inset 0 0 0 1px var(--control-line); font: inherit; user-select: text;
+}
+.vx-text-field:focus { outline: 2px solid var(--focus-ring); outline-offset: -1px; }

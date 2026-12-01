@@ -1,13 +1,15 @@
 //! Video editor tool: quick trims, cuts, crop, resize, rotate and annotations, exported to a
 //! new file next to the original (the source is never modified).
 //!
-//! - `player`: playback for editing (libmpv under the webview, see there).
+//! - `player`: playback for editing (libmpv over the stage; overlays drawn by mpv, see there).
+//! - `surface`: the video window: forwards the mouse to the page, cuts holes for popups.
 //! - `thumbs`: timeline filmstrip (headless libmpv, disk-cached).
 //! - `export`: lossless cut or re-encode through the bundled FFmpeg.
 
 mod export;
 mod mpvapi;
 mod player;
+mod surface;
 mod thumbs;
 
 use serde::Serialize;
@@ -138,4 +140,37 @@ fn pick() -> AppResult<Option<String>> {
         let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;
         Ok(Some(crate::util::take_pwstr(p)))
     }
+}
+
+/// Annotation bitmaps for the video: header `x-vx` = {"id", "items": [...]}, body = RGBA pixels.
+#[tauri::command]
+pub fn vedit_overlays(request: tauri::ipc::Request<'_>) -> AppResult<()> {
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        id: u32,
+        items: Vec<player::OverlayItem>,
+    }
+    let meta = request.headers().get("x-vx").and_then(|v| v.to_str().ok()).ok_or_else(|| AppError::io("Missing overlay header"))?;
+    let meta: Meta = serde_json::from_str(meta).map_err(|e| AppError::io(e.to_string()))?;
+    let body: &[u8] = match request.body() {
+        tauri::ipc::InvokeBody::Raw(b) => b,
+        _ => &[],
+    };
+    player::set_overlays(meta.id, meta.items, body)
+}
+
+#[tauri::command]
+pub fn vedit_osd(id: u32, ass: String, w: i32, h: i32) -> AppResult<()> {
+    player::set_osd(id, &ass, w, h)
+}
+
+#[tauri::command]
+pub fn vedit_cursor(id: u32, cursor: String) -> AppResult<()> {
+    player::set_cursor(id, &cursor)
+}
+
+/// Holes (physical px, relative to the video window) where page popups must show through.
+#[tauri::command]
+pub fn vedit_clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
+    player::clip(id, holes)
 }

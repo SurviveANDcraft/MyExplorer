@@ -1,11 +1,13 @@
-// The video area. libmpv renders into a native window *under* the page, covering this stage;
-// the stage itself is transparent, so everything drawn here (crop box, annotations, handles)
-// sits on top of the playing video, composited by Windows in the same frame.
+// The video area. libmpv renders into a native window laid over this stage (WebView2 can't show
+// native windows through the page), and draws everything over the picture itself (overlay.ts).
+// The page keeps an invisible layout of the editing handles under it: mouse input from the
+// video window is replayed into that layout, so all interaction logic stays plain DOM code.
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from 'solid-js';
 import type { Editor } from './editor';
 import { aspectRatio, Ann, Rect } from './model';
-import { annBounds, ANN_FONT, drawAnn, measureText } from './render';
+import { annBounds, measureText } from './render';
 import { VxIcon } from './icons';
+import { useForwarder, useMpvOverlays, useOccluders } from './overlay';
 
 const MIN_CROP = 24;
 
@@ -14,14 +16,16 @@ function fit(sw: number, sh: number, vw: number, vh: number) {
   if (!vw || !vh || !sw || !sh) return { x: 0, y: 0, w: 0, h: 0 };
   const s = Math.min(sw / vw, sh / vh);
   const w = Math.round(vw * s), h = Math.round(vh * s);
-  return { x: Math.floor((sw - w) / 2), y: Math.floor((sh - h) / 2), w, h };
+  return { x: Math.round((sw - w) / 2), y: Math.round((sh - h) / 2), w, h };
 }
 
-export function Stage(p: { ed: Editor; covered: boolean }) {
+/** setPointerCapture throws for replayed (synthetic) pointers; their capture is done upstream. */
+const capture = (el: Element, id: number) => { try { el.setPointerCapture(id); } catch { /* replayed pointer */ } };
+
+export function Stage(p: { ed: Editor; covered: boolean; dropping: boolean }) {
   const ed = p.ed;
   let stage!: HTMLDivElement;
   const [box, setBox] = createSignal({ x: 0, y: 0, w: 0, h: 0, dpr: 1 });
-  const [shown, setShown] = createSignal(false);
 
   // ── Native surface placement ───────────────────────────────────────────────
   const measure = () => {
@@ -43,7 +47,7 @@ export function Stage(p: { ed: Editor; covered: boolean }) {
   });
   createEffect(() => {
     const b = box();
-    const visible = !!ed.player.id() && b.w > 4 && b.h > 4 && !ed.player.error();
+    const visible = ed.ready() && b.w > 4 && b.h > 4 && !ed.player.error();
     ed.player.place({ x: b.x, y: b.y, w: b.w, h: b.h, visible });
   });
   // mpv letterboxes in the stage colour, so the bars are indistinguishable from the page.
@@ -57,21 +61,21 @@ export function Stage(p: { ed: Editor; covered: boolean }) {
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     onCleanup(() => mo.disconnect());
   });
-  // Uncover once the first frame has had time to reach the surface (no black flash).
-  createEffect(on(ed.ready, (r) => { if (r) setTimeout(() => setShown(true), 140); }));
 
-  // ── Picture rect (CSS px, relative to the stage) ───────────────────────────
-  const pic = createMemo(() => {
-    const b = box(), v = ed.view();
-    const f = fit(b.w, b.h, v.w, v.h);
-    return { x: f.x / b.dpr, y: f.y / b.dpr, w: f.w / b.dpr, h: f.h / b.dpr };
-  });
+  // ── Picture rect ───────────────────────────────────────────────────────────
+  const fitDev = createMemo(() => { const b = box(), v = ed.view(); return fit(b.w, b.h, v.w, v.h); });
+  /** CSS px, relative to the stage. */
+  const pic = createMemo(() => { const f = fitDev(), d = box().dpr; return { x: f.x / d, y: f.y / d, w: f.w / d, h: f.h / d }; });
   /** CSS px per picture px. */
   const k = () => (ed.view().w ? pic().w / ed.view().w : 1);
 
+  useMpvOverlays(ed, () => ({ box: box(), fit: fitDev() }), () => ({ covered: p.covered, dropping: p.dropping, cropDrag: ed.cropDrag() }));
+  useForwarder(ed, () => stage);
+  useOccluders(ed, () => stage);
+
   return (
-    <div class="vx-stage" ref={stage} classList={{ 'is-shown': shown() }}>
-      <div class="vx-cover" classList={{ off: shown() && !ed.player.error() }}>
+    <div class="vx-stage" ref={stage}>
+      <div class="vx-cover">
         <Show when={ed.player.error()} fallback={<span class="vx-spinner" />}>
           <div class="vx-stage-msg">
             <VxIcon name="alert" size={22} />
@@ -80,10 +84,8 @@ export function Stage(p: { ed: Editor; covered: boolean }) {
           </div>
         </Show>
       </div>
-      <Show when={shown() && pic().w > 0}>
-        <div class="vx-pic" classList={{ 'is-crop': ed.tool() === 'crop' }}
-          style={{ transform: `translate(${pic().x}px, ${pic().y}px)`, width: `${pic().w}px`, height: `${pic().h}px` }}>
-          <AnnLayer ed={ed} k={k()} pic={pic()} dpr={box().dpr} />
+      <Show when={ed.ready() && pic().w > 0}>
+        <div class="vx-pic" style={{ transform: `translate(${pic().x}px, ${pic().y}px)`, width: `${pic().w}px`, height: `${pic().h}px` }}>
           <Switch>
             <Match when={ed.tool() === 'crop'}><CropLayer ed={ed} k={k()} /></Match>
             <Match when={ed.tool() === 'annotate' && !p.covered}><AnnTools ed={ed} k={k()} /></Match>
@@ -93,42 +95,11 @@ export function Stage(p: { ed: Editor; covered: boolean }) {
     </div>
   );
 }
-
-// ── Annotations (painted) ────────────────────────────────────────────────────
-function AnnLayer(p: { ed: Editor; k: number; pic: { w: number; h: number }; dpr: number }) {
-  const ed = p.ed;
-  let canvas!: HTMLCanvasElement;
-  /** Ids on screen now; recomputed every frame but only changes at annotation boundaries. */
-  const visible = createMemo(() => {
-    const t = ed.pos(), s = ed.sel(), editing = ed.editingText();
-    return ed.doc().anns.filter((a) => a.kind !== 'blur' && a.id !== editing && (ed.visibleAt(a, t) || (s?.kind === 'ann' && s.id === a.id && ed.tool() === 'annotate'))).map((a) => a.id).join(',');
-  });
-  createEffect(() => {
-    const ids = new Set(visible().split(',').filter(Boolean).map(Number));
-    const w = Math.max(1, Math.round(p.pic.w * p.dpr)), h = Math.max(1, Math.round(p.pic.h * p.dpr));
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== h) canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    const v = ed.view(), kk = p.k * p.dpr, t = ed.pos();
-    ctx.translate(-v.x * kk, -v.y * kk);
-    for (const a of ed.doc().anns) {
-      if (!ids.has(a.id)) continue;
-      ctx.globalAlpha = ed.visibleAt(a, t) ? 1 : 0.45;
-      drawAnn(ctx, a, kk);
-    }
-  });
-  return <canvas class="vx-anns" ref={canvas} />;
-}
-
 // ── Crop ─────────────────────────────────────────────────────────────────────
 type CropHandle = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
 function CropLayer(p: { ed: Editor; k: number }) {
   const ed = p.ed;
-  const [drag, setDrag] = createSignal(false);
   const r = (): Rect => ed.doc().crop ?? { x: 0, y: 0, w: ed.W(), h: ed.H() };
   const ratio = () => aspectRatio(ed.doc().aspect, ed.W(), ed.H());
 
@@ -170,11 +141,11 @@ function CropLayer(p: { ed: Editor; k: number }) {
     e.preventDefault();
     e.stopPropagation();
     const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
+    capture(el, e.pointerId);
     const o = r();
     const sx = e.clientX, sy = e.clientY;
     ed.hist.begin();
-    setDrag(true);
+    ed.setCropDrag(true);
     const move = (ev: PointerEvent) => {
       const dx = (ev.clientX - sx) / p.k, dy = (ev.clientY - sy) / p.k;
       let n: Rect = { ...o };
@@ -193,7 +164,7 @@ function CropLayer(p: { ed: Editor; k: number }) {
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);
       el.removeEventListener('pointercancel', up);
-      setDrag(false);
+      ed.setCropDrag(false);
       ed.hist.end();
     };
     el.addEventListener('pointermove', move);
@@ -219,7 +190,7 @@ function CropLayer(p: { ed: Editor; k: number }) {
   const free = () => ed.doc().aspect === 'free' || ed.doc().aspect === 'original';
   const px = (v: number) => `${v * p.k}px`;
   return (
-    <div class="vx-crop-layer" classList={{ 'is-drag': drag() }} onWheel={onWheel}>
+    <div class="vx-crop-layer" classList={{ 'is-drag': ed.cropDrag() }} onWheel={onWheel}>
       <svg class="vx-crop-dim" width="100%" height="100%">
         <path fill-rule="evenodd" d={`M0 0H${ed.W() * p.k}V${ed.H() * p.k}H0Z M${r().x * p.k} ${r().y * p.k}h${r().w * p.k}v${r().h * p.k}h${-r().w * p.k}Z`} />
       </svg>
@@ -285,7 +256,7 @@ function AnnTools(p: { ed: Editor; k: number }) {
       ed.setEditingText(a.id);
       return;
     }
-    el.setPointerCapture(e.pointerId);
+    capture(el, e.pointerId);
     const a = ed.newAnn(kind, { x: pt.x, y: pt.y, w: 0, h: 0 });
     ed.hist.begin();
     ed.live({ anns: [...ed.doc().anns, a] });
@@ -319,7 +290,7 @@ function AnnTools(p: { ed: Editor; k: number }) {
   function dragAnn(e: PointerEvent, el: HTMLElement, a0: Ann, grip: Grip) {
     e.preventDefault();
     e.stopPropagation();
-    el.setPointerCapture(e.pointerId);
+    capture(el, e.pointerId);
     const s = toPic(e);
     ed.hist.begin();
     const move = (ev: PointerEvent) => {
@@ -383,45 +354,6 @@ function AnnTools(p: { ed: Editor; k: number }) {
           );
         }}
       </Show>
-      <Show when={ed.editingText() != null && ed.annById(ed.editingText()!)} keyed>
-        {(a) => <TextEditor ed={ed} a={a} k={p.k} x={X(a.x)} y={Y(a.y)} />}
-      </Show>
     </div>
-  );
-}
-
-function TextEditor(p: { ed: Editor; a: Ann; k: number; x: number; y: number }) {
-  const ed = p.ed;
-  let ta!: HTMLTextAreaElement;
-  const id = p.a.id;
-  const before = p.a.text;
-  const cur = () => ed.annById(id);
-  onMount(() => { ta.focus(); ta.select(); ed.hist.begin(); });
-  const done = () => {
-    const a = cur();
-    if (a && !a.text.trim()) ed.live({ anns: ed.doc().anns.filter((x) => x.id !== id) });
-    ed.hist.end();
-    if (ed.editingText() === id) ed.setEditingText(null);
-  };
-  onCleanup(done);
-  const onInput = () => {
-    const text = ta.value;
-    const m = measureText(text, cur()?.size ?? p.a.size);
-    ed.patchAnn(id, { text, w: m.w, h: m.h }, true);
-  };
-  const size = () => (cur()?.size ?? p.a.size) * p.k;
-  return (
-    <textarea ref={ta} class="vx-text-edit" spellcheck={false} value={before}
-      style={{
-        left: `${p.x}px`, top: `${p.y}px`, width: `${(cur()?.w ?? p.a.w) * p.k + size()}px`, height: `${(cur()?.h ?? p.a.h) * p.k}px`,
-        'font-size': `${size()}px`, 'font-family': ANN_FONT, color: cur()?.color ?? p.a.color, padding: `${size() * 0.12 / 1.0}px ${size() * 0.25}px`,
-      }}
-      onInput={onInput}
-      onPointerDown={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); ed.setEditingText(null); }
-      }}
-      onBlur={() => ed.setEditingText(null)} />
   );
 }

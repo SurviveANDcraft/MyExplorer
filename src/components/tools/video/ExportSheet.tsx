@@ -5,7 +5,7 @@ import type { VideoExportSpec } from '../../../ipc/types';
 import { baseName, fmtSize, parentOf } from '../../../lib/fs';
 import { popIn } from '../../../lib/motion';
 import type { Editor } from './editor';
-import { even, fmtTime, keptLength, OutSize, Quality, Seg } from './model';
+import { even, fmtTime, keptLength, OutSize, Quality } from './model';
 import { annPng } from './render';
 import { VxIcon } from './icons';
 
@@ -40,18 +40,29 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   };
   const sizeChoices = () => SIZES.filter((s) => s.short < Math.min(base().w, base().h) - 8);
 
-  // Only cuts (and maybe muting) → a stream copy is possible, if every cut starts on a keyframe.
+  // Only cuts (and maybe muting) → a stream copy is possible, if every cut is on a keyframe
+  // (a part may start on one, and end where the next one begins; the video's own ends are free).
   const trimOnly = () => !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original';
-  const starts = createMemo(() => d().segs.map((s) => s.a).filter((a) => a > 1e-6));
-  const [kf] = createResource(() => (trimOnly() ? starts().join(',') || 'none' : null), async () => {
-    if (!starts().length) return [] as number[];
-    try { return await invoke('vedit_keyframes', { path: ed.path, times: starts() }); } catch { return null; }
+  const cuts = createMemo(() => {
+    const out: { seg: number; end: boolean; t: number }[] = [];
+    const last = ed.dur() - ed.frame() * 0.5;
+    d().segs.forEach((s, seg) => {
+      if (s.a > 1e-6) out.push({ seg, end: false, t: s.a });
+      if (s.b < last) out.push({ seg, end: true, t: s.b });
+    });
+    return out;
+  });
+  const [kf] = createResource(() => (trimOnly() ? cuts().map((c) => c.t).join(',') || 'none' : null), async () => {
+    if (!cuts().length) return [] as number[];
+    // A quarter frame past the cut, so a cut right on a keyframe finds that keyframe.
+    const times = cuts().map((c) => c.t + ed.frame() * 0.25);
+    try { return await invoke('vedit_keyframes', { path: ed.path, times }); } catch { return null; }
   });
   const offKey = () => {
     const k = kf();
     if (!k) return null;
     const f = ed.frame();
-    return starts().map((a, i) => ({ a, k: k[i] })).filter((x) => Math.abs(x.a - x.k) > f * 0.5);
+    return cuts().map((c, i) => ({ ...c, a: c.t, k: k[i] })).filter((x) => Math.abs(x.t - x.k) > f * 0.5);
   };
   const losslessOk = () => trimOnly() && kf.state === 'ready' && offKey()?.length === 0;
   const [mode, setMode] = createSignal<'lossless' | 'exact'>('exact');
@@ -62,15 +73,17 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   const snapToKeyframes = () => {
     const k = kf();
     if (!k) return;
-    const segs = d().segs;
-    let j = 0;
-    const next: Seg[] = segs.map((s, i) => {
-      if (s.a <= 1e-6) return s;
-      const key = k[j++];
-      const lo = i > 0 ? segs[i - 1].b : 0;
-      return key >= lo - 1e-6 ? { a: key, b: s.b } : s;
+    const segs = d().segs.map((s) => ({ ...s }));
+    const f = ed.frame();
+    cuts().forEach((c, i) => {
+      const s = segs[c.seg];
+      const key = k[i];
+      if (!c.end) {
+        const lo = c.seg > 0 ? segs[c.seg - 1].b : 0;
+        if (key >= lo - 1e-6) s.a = key;
+      } else if (key > s.a + f * 0.5) s.b = key;
     });
-    ed.commit({ segs: next });
+    ed.commit({ segs: segs.filter((s) => s.b - s.a > f * 0.5) });
   };
 
   const [outName] = createResource(() => [lossless(), ed.path] as const, ([l]) => invoke('vedit_output_name', { path: ed.path, lossless: l }).catch(() => ''));

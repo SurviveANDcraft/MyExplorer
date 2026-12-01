@@ -15,7 +15,8 @@ async function loadRecent(): Promise<Recent[]> {
   // Opened videos first (by use), then videos that recently appeared or changed on disk.
   const order: string[] = [];
   const seen = new Set<string>();
-  const add = (p: string) => { const k = p.toLowerCase(); if (!seen.has(k) && isEditableVideo(p)) { seen.add(k); order.push(p); } };
+  // ".ts" is far more often TypeScript than a video stream: never suggest it (it still opens).
+  const add = (p: string) => { const k = p.toLowerCase(); if (!seen.has(k) && isEditableVideo(p) && !k.endsWith('.ts')) { seen.add(k); order.push(p); } };
   frec.forEach((f) => !f.isDir && add(f.path));
   (changed ?? []).filter((h) => !isCloud(h.flags)).forEach((h) => add(h.path));
   const cand = order.slice(0, 24);

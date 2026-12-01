@@ -141,6 +141,10 @@ fn main() {
             vedit::vedit_export,
             vedit::vedit_cancel,
             vedit::vedit_pick,
+            vedit::vedit_overlays,
+            vedit::vedit_osd,
+            vedit::vedit_cursor,
+            vedit::vedit_clip,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

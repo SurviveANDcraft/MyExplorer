@@ -16,6 +16,11 @@ export interface Player {
   skips: (gaps: [number, number][], end: number) => void;
   /** Optimistic position after a local seek, until the backend confirms it. */
   expect: (t: number) => void;
+  /** Editing chrome drawn by mpv (ASS events in video-window px); '' clears it. */
+  osd: (ass: string, w: number, h: number) => void;
+  cursor: (css: string) => void;
+  /** Holes (video-window px) where page popups show through. */
+  clip: (holes: [number, number, number, number][]) => void;
 }
 
 export function createPlayer(path: string): Player {
@@ -67,5 +72,8 @@ export function createPlayer(path: string): Player {
     place: (r) => call((i) => invoke('vedit_place', { id: i, ...r })),
     skips: (gaps, end) => call((i) => invoke('vedit_skips', { id: i, gaps, end })),
     expect: (t) => { expected = { t, at: performance.now() }; },
+    osd: (ass, w, h) => call((i) => invoke('vedit_osd', { id: i, ass, w, h })),
+    cursor: (css) => call((i) => invoke('vedit_cursor', { id: i, cursor: css })),
+    clip: (holes) => call((i) => invoke('vedit_clip', { id: i, holes })),
   };
 }

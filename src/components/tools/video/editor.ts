@@ -40,6 +40,8 @@ export function createEditor(path: string) {
   const [style, setStyle] = createSignal({ color: '#ffffff', size: 0 });
   /** While a trim handle is dragged: the edge time being previewed. */
   const [scrubbing, setScrubbing] = createSignal(false);
+  /** The crop frame is being dragged (shows the thirds grid and the size). */
+  const [cropDrag, setCropDrag] = createSignal(false);
 
   /** The part of the picture on screen: the crop, except while cropping. */
   const view = (): Rect => {
@@ -74,7 +76,17 @@ export function createEditor(path: string) {
   }
   function step(n: number) {
     if (playing()) player.ctl('pause');
-    seek(snapFrame(pos(), fps()) + n * frame());
+    const from = snapFrame(pos(), fps());
+    let t = from + n * frame();
+    // Stepping from kept video jumps over removed parts, like playback does.
+    const inGap = (x: number) => gaps(doc().segs, dur()).find((g) => x >= g.a - 1e-6 && x < g.b - 1e-6);
+    const g = inGap(t);
+    if (g && !inGap(from)) {
+      const last = doc().segs[doc().segs.length - 1];
+      if (n > 0) t = g.b < dur() - 1e-6 && last && g.a < last.b ? g.b : from;
+      else t = g.a > 1e-6 ? g.a - frame() : from;
+    }
+    seek(t);
   }
 
   // Keep the backend's skip list (removed parts) in sync.
@@ -94,24 +106,43 @@ export function createEditor(path: string) {
     const r = { x: Math.round(Math.max(0, s.x)), y: Math.round(Math.max(0, s.y)), w: Math.round(Math.min(sw, s.w)), h: Math.round(Math.min(sh, s.h)) };
     player.set('video-crop', `${r.w}x${r.h}+${r.x}+${r.y}`);
   }));
-  // Blur boxes preview live through an mpv filter (the same blur the export burns in).
+  // Blur boxes preview live through an mpv filter (the same blur the export burns in). Each change
+  // rebuilds mpv's filter chain, so changes are coalesced (a drag sends one at most every 120 ms).
+  let vfLast = '', vfWant = '', vfTimer = 0, vfAt = 0;
+  const sendVf = () => {
+    vfTimer = 0;
+    if (vfWant === vfLast) return;
+    vfLast = vfWant; vfAt = performance.now();
+    player.set('vf', vfWant);
+  };
+  const setVf = (v: string) => {
+    vfWant = v;
+    if (vfTimer) return;
+    vfTimer = window.setTimeout(sendVf, Math.max(0, 120 - (performance.now() - vfAt)));
+  };
+  onCleanup(() => clearTimeout(vfTimer));
   createEffect(on([() => doc().anns, ready, () => doc().rotate], () => {
     if (!ready()) return;
     const blurs = doc().anns.filter((a) => a.kind === 'blur' && Math.abs(a.w) > 4 && Math.abs(a.h) > 4);
-    if (!blurs.length) { player.set('vf', ''); return; }
+    if (!blurs.length) { setVf(''); return; }
     const sw = st()!.width, sh = st()!.height, rot = (st()!.rotate + doc().rotate) % 360;
     let g = '', cur = '';
     blurs.forEach((a, i) => {
       const r = toStorage({ x: Math.min(a.x, a.x + a.w), y: Math.min(a.y, a.y + a.h), w: Math.abs(a.w), h: Math.abs(a.h) }, W(), H(), rot);
       const x = Math.max(0, Math.round(r.x / 2) * 2), y = Math.max(0, Math.round(r.y / 2) * 2);
       const w = Math.max(2, Math.min(sw - x, Math.round(r.w / 2) * 2)), h = Math.max(2, Math.min(sh - y, Math.round(r.h / 2) * 2));
-      const sigma = Math.min(64, Math.max(12, Math.min(w, h) / 5)).toFixed(1);
+      // Shrink hard, grow back smoothly, soften: same recipe as the export (export.rs). (gblur on
+      // a cropped branch crashes mpv when the chain is rebuilt; boxblur isn't LGPL.)
+      const m = Math.min(w, h);
+      const f = Math.min(40, Math.max(4, Math.round(m / 10)));
+      const bw = Math.max(2, Math.round(w / f)), bh = Math.max(2, Math.round(h / f));
+      const soft = Math.max(1, Math.min(Math.round(f / 2), Math.floor(m / 2) - 1));
       const inp = cur ? `[${cur}]` : '';
       const out = i === blurs.length - 1 ? '' : `[o${i}]`;
-      g += `${g ? ';' : ''}${inp}split=2[m${i}][s${i}];[s${i}]crop=${w}:${h}:${x}:${y},gblur=sigma=${sigma}:steps=3[b${i}];[m${i}][b${i}]overlay=${x}:${y}:enable='between(t,${a.start.toFixed(3)},${a.end.toFixed(3)})'${out}`;
+      g += `${g ? ';' : ''}${inp}split=2[m${i}][s${i}];[s${i}]crop=${w}:${h}:${x}:${y},scale=${bw}:${bh}:flags=area,scale=${w}:${h}:flags=bilinear,avgblur=sizeX=${soft}[b${i}];[m${i}][b${i}]overlay=${x}:${y}:enable='gte(t,${(a.start - 0.0005).toFixed(4)})*lt(t,${(a.end - 0.0005).toFixed(4)})'${out}`;
       cur = `o${i}`;
     });
-    player.set('vf', `lavfi=[${g}]`);
+    setVf(`lavfi=[${g}]`);
   }));
 
   // ── Edits ──────────────────────────────────────────────────────────────────
@@ -241,7 +272,7 @@ export function createEditor(path: string) {
 
   return {
     path, player, st, ready, dur, fps, frame, hist, doc, edited, W, H, view,
-    tool, setTool, sel, setSel, placing, setPlacing, editingText, setEditingText, style, setStyle, scrubbing, setScrubbing,
+    tool, setTool, sel, setSel, placing, setPlacing, editingText, setEditingText, style, setStyle, scrubbing, setScrubbing, cropDrag, setCropDrag,
     pos, playing, seek, togglePlay, step, split, setIn, setOut, removeSeg, restoreGap, deleteSel,
     rotate, setAspect, resetCrop, commit, live,
     newAnn, addAnn, annById, patchAnn, selAnn, visibleAt, defaultSize, outLength, lastEnd, firstStart,

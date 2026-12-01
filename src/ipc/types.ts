@@ -291,6 +291,11 @@ export interface Commands {
   vedit_cancel(a: { job: number }): void;
   /** Windows' open dialog for a video; null = dismissed. */
   vedit_pick(): string | null;
+  /** Editing chrome as ASS events in video-window px ('' clears). */
+  vedit_osd(a: { id: number; ass: string; w: number; h: number }): void;
+  vedit_cursor(a: { id: number; cursor: string }): void;
+  /** Holes [x, y, w, h] (video-window px) where page popups show through the video. */
+  vedit_clip(a: { id: number; holes: [number, number, number, number][] }): void;
 }
 
 // ── Events (backend → frontend, via Tauri `listen`) ──────────────────────────
@@ -307,6 +312,8 @@ export interface Events {
   'vedit:thumb': { req: number; i: number; path: string };
   'vedit:thumbs-done': { req: number; ms: number };
   'vedit:progress': { job: number; frac: number; eta: number; phase: 'encoding' | 'finishing' };
+  /** Mouse over the editor's video window, physical px relative to it. */
+  'vedit:pointer': { id: number; k: 'down' | 'up' | 'move' | 'leave' | 'wheel'; x: number; y: number; b: number; n: number; shift: boolean; ctrl: boolean; alt: boolean; d: number };
 }
 
 /** What the app was asked to open at launch. path null = Home; select = item to highlight in path. */

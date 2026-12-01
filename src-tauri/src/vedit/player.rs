@@ -1,7 +1,8 @@
-//! The editor's player: libmpv rendering into a native child window that sits *under* the
-//! webview. The editor page leaves that rect transparent, so the video shows through and every
-//! HTML layer (crop box, annotations, handles) composites on top of it in the same DWM frame:
-//! no overlay windows to keep in sync, no flicker on move/resize/DPI change.
+//! The editor's player: libmpv rendering into a native child window laid over the stage.
+//! WebView2 can't show a native window through transparent page areas, so everything drawn
+//! over the picture is drawn by mpv itself, in the same frame as the video: the editing chrome
+//! (crop frame, handles) as ASS vector graphics, annotations as bitmaps the page paints with the
+//! exact code the export uses. Nothing to keep in sync, no flicker on move/resize/DPI change.
 //!
 //! Positions are reported per frame (throttled to ~60 Hz) so the playhead stays smooth, and
 //! removed parts of the timeline are skipped right here on the event thread, one frame late at
@@ -17,7 +18,7 @@ use serde::Serialize;
 
 use super::mpvapi::*;
 use crate::error::{AppError, AppResult};
-use crate::preview::surface;
+use super::surface;
 use crate::util::*;
 
 #[derive(Serialize, Clone, Default)]
@@ -54,14 +55,36 @@ struct Skips {
     jumping: Option<f64>,
 }
 
+/// One annotation bitmap (premultiplied BGRA), shown by mpv while the position is in its range.
+struct Overlay {
+    slot: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    start: f64,
+    end: f64,
+    always: bool,
+    buf: Arc<Vec<u8>>,
+}
+#[derive(Default)]
+struct Overlays {
+    list: Vec<Overlay>,
+    /// What mpv currently shows per slot: (x, y, buffer address).
+    shown: HashMap<u32, (i32, i32, usize)>,
+}
+
 pub struct EdPlayer {
     mpv: Mpv,
+    ovl: Mutex<Overlays>,
     pub hwnd: isize,
     gen: AtomicU64,
     state: Mutex<EdState>,
     skips: Mutex<Skips>,
     last_emit: Mutex<Instant>,
     closed: AtomicBool,
+    /// Decoding to system memory (needed while a software filter runs).
+    soft: AtomicBool,
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -139,7 +162,8 @@ pub async fn open(path: String) -> AppResult<Opened> {
         return Err(AppError::unsupported("This video is online-only. Download it first to edit it."));
     }
     api()?;
-    let hwnd = surface::on_main(|| surface::create(0)).await??;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let hwnd = crate::preview::surface::on_main(move || surface::create(id, 0)).await??;
     let wid = hwnd.to_string();
     let opts: &[(&str, &str)] = &[
         ("wid", &wid),
@@ -181,15 +205,16 @@ pub async fn open(path: String) -> AppResult<Opened> {
             return Err(e);
         }
     };
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let p = Arc::new(EdPlayer {
         mpv,
+        ovl: Mutex::new(Overlays::default()),
         hwnd,
         gen: AtomicU64::new(1),
         state: Mutex::new(EdState { id, gen: 1, paused: true, speed: 1.0, ..Default::default() }),
         skips: Mutex::new(Skips::default()),
         last_emit: Mutex::new(Instant::now()),
         closed: AtomicBool::new(false),
+        soft: AtomicBool::new(false),
     });
     for (i, (name, fmt)) in [
         ("time-pos", FMT_DOUBLE),
@@ -198,7 +223,7 @@ pub async fn open(path: String) -> AppResult<Opened> {
         ("eof-reached", FMT_FLAG),
         ("video-params/w", FMT_INT64),
         ("video-params/h", FMT_INT64),
-        ("video-params/rotate", FMT_INT64),
+        ("video-dec-params/rotate", FMT_INT64),
         ("container-fps", FMT_DOUBLE),
         ("video-codec", FMT_STRING),
         ("audio-codec-name", FMT_STRING),
@@ -242,7 +267,8 @@ fn event_loop(p: Arc<EdPlayer>) {
                         "eof-reached" => s.ended = prop_flag(prop),
                         "video-params/w" => s.width = prop_i64(prop).unwrap_or(0),
                         "video-params/h" => s.height = prop_i64(prop).unwrap_or(0),
-                        "video-params/rotate" => s.rotate = prop_i64(prop).unwrap_or(0),
+                        // The file's own rotation (video-params would include ours too).
+                        "video-dec-params/rotate" => s.rotate = prop_i64(prop).unwrap_or(0),
                         "container-fps" => s.fps = prop_f64(prop).unwrap_or(0.0),
                         "video-codec" => s.codec = prop_str(prop).unwrap_or_default(),
                         "audio-codec-name" => s.audio = prop_str(prop).is_some_and(|c| !c.is_empty()),
@@ -252,6 +278,7 @@ fn event_loop(p: Arc<EdPlayer>) {
                 }
                 if let Some(pos) = new_pos {
                     p.check_skips(pos);
+                    p.sync_overlays(pos);
                 }
                 p.emit(force);
             }
@@ -285,7 +312,7 @@ fn event_loop(p: Arc<EdPlayer>) {
 
 pub fn place(id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool) -> AppResult<()> {
     let p = get(id)?;
-    surface::place_under(p.hwnd, x, y, w, h, visible);
+    surface::place(p.hwnd, x, y, w, h, visible);
     Ok(())
 }
 
@@ -329,6 +356,14 @@ pub fn set_prop(id: u32, name: &str, value: &str) -> AppResult<()> {
         return Err(AppError::invalid_name(format!("Property {name} is not editable")));
     }
     let p = get(id)?;
+    if name == "vf" {
+        // Software filters (the live blur) need decoded frames in system memory. Switch only on a
+        // change: every hwdec write reopens the decoder.
+        let soft = !value.is_empty();
+        if p.soft.swap(soft, Ordering::SeqCst) != soft {
+            p.mpv.set("hwdec", if soft { "auto-copy-safe" } else { "auto-safe" });
+        }
+    }
     let r = p.mpv.set(name, value);
     if r < 0 {
         return Err(AppError::io(format!("Video: {}", err_text(r))));
@@ -354,4 +389,123 @@ pub fn close(id: u32) {
     p.mpv.cmd_async(&["stop"]);
     p.mpv.wakeup();
     p.gen.fetch_add(1, Ordering::Relaxed);
+}
+
+impl EdPlayer {
+    /// Show the annotation bitmaps that belong at `pos`, hide the rest (only changes are sent).
+    fn sync_overlays(&self, pos: f64) {
+        let mut o = self.ovl.lock();
+        let mut want: HashMap<u32, (i32, i32, usize)> = HashMap::new();
+        for v in &o.list {
+            if v.always || (pos >= v.start - 1e-4 && pos < v.end - 1e-4) {
+                want.insert(v.slot, (v.x, v.y, v.buf.as_ptr() as usize));
+            }
+        }
+        for v in &o.list {
+            let Some(&w) = want.get(&v.slot) else { continue };
+            if o.shown.get(&v.slot) == Some(&w) {
+                continue;
+            }
+            let args = [
+                "overlay-add".to_string(),
+                v.slot.to_string(),
+                v.x.to_string(),
+                v.y.to_string(),
+                format!("&{}", w.2),
+                "0".into(),
+                "bgra".into(),
+                v.w.to_string(),
+                v.h.to_string(),
+                (v.w * 4).to_string(),
+            ];
+            let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+            // Synchronous: mpv has taken the new image before any old buffer is released.
+            let _ = self.mpv.cmd(&a);
+        }
+        let gone: Vec<u32> = o.shown.keys().filter(|k| !want.contains_key(k)).copied().collect();
+        for slot in gone {
+            let _ = self.mpv.cmd(&["overlay-remove", &slot.to_string()]);
+        }
+        o.shown = want;
+    }
+}
+
+/// Item of `set_overlays`: placement in surface px plus where its RGBA pixels start in the body
+/// (`keep`: same pixels as before, only moved or retimed).
+#[derive(serde::Deserialize)]
+pub struct OverlayItem {
+    slot: u32,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    start: f64,
+    end: f64,
+    #[serde(default)]
+    always: bool,
+    #[serde(default)]
+    off: usize,
+    #[serde(default)]
+    keep: bool,
+}
+
+/// Replace the annotation bitmaps. `rgba` holds the new pixels (straight alpha, as a canvas
+/// gives them) for every item that isn't `keep`.
+pub fn set_overlays(id: u32, items: Vec<OverlayItem>, rgba: &[u8]) -> AppResult<()> {
+    const MAX_SLOTS: u32 = 63;
+    let p = get(id)?;
+    let old: HashMap<u32, Arc<Vec<u8>>> = p.ovl.lock().list.iter().map(|o| (o.slot, o.buf.clone())).collect();
+    let mut list = Vec::with_capacity(items.len());
+    for it in items {
+        if it.slot > MAX_SLOTS || it.w <= 0 || it.h <= 0 || it.w > 8192 || it.h > 8192 {
+            continue;
+        }
+        let n = (it.w * it.h * 4) as usize;
+        let buf = if it.keep {
+            match old.get(&it.slot) {
+                Some(b) if b.len() == n => b.clone(),
+                _ => continue,
+            }
+        } else {
+            let Some(src) = rgba.get(it.off..it.off + n) else { continue };
+            // RGBA (straight) → BGRA (premultiplied), what mpv's overlay-add expects.
+            let mut out = vec![0u8; n];
+            for (d, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                let a = s[3] as u32;
+                d[0] = ((s[2] as u32 * a + 127) / 255) as u8;
+                d[1] = ((s[1] as u32 * a + 127) / 255) as u8;
+                d[2] = ((s[0] as u32 * a + 127) / 255) as u8;
+                d[3] = s[3];
+            }
+            Arc::new(out)
+        };
+        list.push(Overlay { slot: it.slot, x: it.x, y: it.y, w: it.w, h: it.h, start: it.start, end: it.end, always: it.always, buf });
+    }
+    let pos = p.state.lock().pos;
+    let prev = std::mem::replace(&mut p.ovl.lock().list, list);
+    p.sync_overlays(pos);
+    // Old buffers are released only now, after mpv switched to the new ones.
+    drop(prev);
+    Ok(())
+}
+
+/// The editing chrome (crop frame, selection handles…) as ASS events in surface px; empty clears it.
+pub fn set_osd(id: u32, ass: &str, w: i32, h: i32) -> AppResult<()> {
+    let p = get(id)?;
+    if ass.is_empty() {
+        p.mpv.cmd_async(&["osd-overlay", "1", "none", ""]);
+    } else {
+        p.mpv.cmd_async(&["osd-overlay", "1", "ass-events", ass, &w.max(1).to_string(), &h.max(1).to_string(), "0", "no", "no"]);
+    }
+    Ok(())
+}
+
+pub fn set_cursor(id: u32, name: &str) -> AppResult<()> {
+    surface::set_cursor(get(id)?.hwnd, name);
+    Ok(())
+}
+
+pub fn clip(id: u32, holes: Vec<[i32; 4]>) -> AppResult<()> {
+    surface::clip(get(id)?.hwnd, holes);
+    Ok(())
 }

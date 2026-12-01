@@ -223,7 +223,17 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
     });
   };
 
-  const time = () => fmtTime(ed.pos(), true, ed.dur() >= 3600);
+  /** Where the playhead is in the edited video (the total next to it is the edited length too). */
+  const outPos = () => {
+    const t = ed.pos();
+    let acc = 0;
+    for (const s of ed.doc().segs) {
+      if (t < s.a) break;
+      acc += Math.min(t, s.b) - s.a;
+    }
+    return acc / (ed.doc().speed || 1);
+  };
+  const time = () => fmtTime(outPos(), true, ed.dur() >= 3600);
   const outTime = () => fmtTime(ed.outLength(), true, ed.outLength() >= 3600);
   const trimmed = () => ed.doc().segs.length !== 1 || ed.doc().segs[0].a > 1e-6 || Math.abs(ed.doc().segs[0].b - ed.dur()) > 1e-3;
 
@@ -239,8 +249,7 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
         </div>
       </TopBar>
       <div class="vx-main">
-        <Stage ed={ed} covered={exporting()} />
-        <Show when={p.dropping}><div class="vx-drop-veil"><div>Drop to open this video instead</div></div></Show>
+        <Stage ed={ed} covered={exporting() || !!confirmLeave()} dropping={p.dropping} />
       </div>
       <div class="vx-dock" classList={{ 'is-loading': !ed.ready() }}>
         <div class="vx-bar">
@@ -342,6 +351,9 @@ function ToolOptions(p: { ed: Editor; tl: () => TimelineApi | undefined }) {
           <span class="vx-opt-sep" />
           <StylePicker ed={ed} />
           <span class="flex" />
+          <Show when={ed.selAnn()?.kind === 'text'}>
+            <TextField ed={ed} />
+          </Show>
           <Show when={ed.selAnn()} fallback={<span class="vx-opt-hint">{ed.placing() ? 'Click or drag on the video' : 'Pick a shape, then draw on the video'}</span>}>
             <span class="vx-opt-hint num">Shows {fmtTime(ed.selAnn()!.start)} – {fmtTime(ed.selAnn()!.end)}</span>
             <button class="vx-opt" onClick={() => ed.deleteSel()} data-tip="Delete  (Delete)"><VxIcon name="trash" size={15} />Delete</button>
@@ -428,5 +440,33 @@ function Confirm(p: { onResolve: (discard: boolean) => void }) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The selected text annotation's text. Focused right after placing one (or on double-click). */
+function TextField(p: { ed: Editor }) {
+  const ed = p.ed;
+  let input!: HTMLInputElement;
+  const a = () => ed.selAnn();
+  createEffect(on(ed.editingText, (id) => { if (id != null && id === a()?.id) queueMicrotask(() => { input?.focus(); input?.select(); }); }));
+  let began = false;
+  const onInput = () => {
+    const cur = a();
+    if (!cur) return;
+    if (!began) { ed.hist.begin(); began = true; }
+    const m = measureText(input.value, cur.size);
+    ed.patchAnn(cur.id, { text: input.value, w: m.w, h: m.h }, true);
+  };
+  const done = () => {
+    if (began) { ed.hist.end(); began = false; }
+    const cur = a();
+    if (cur && !cur.text.trim()) ed.deleteSel();
+    ed.setEditingText(null);
+  };
+  onCleanup(() => { if (began) ed.hist.end(); });
+  return (
+    <input ref={input} class="vx-text-field" type="text" value={a()?.text ?? ''} placeholder="Type the text" aria-label="Text" spellcheck={false}
+      onInput={onInput} onBlur={done}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); input.blur(); } }} />
   );
 }

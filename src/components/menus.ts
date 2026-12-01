@@ -72,7 +72,7 @@ export function itemMenu(t: Tab, shell: Shell): MenuSpec {
       { label: 'Open', icon: 'external', cmd: 'item.open', run: () => openSelection() },
       ...(dirs.length ? [{ cmd: 'item.openNewTab' } as MenuItem] : []),
       ...(!allDirs && single ? [openWithItem(shell)] : []),
-      ...(single && !allDirs && !isCloud(m.flags[idx[0]]) && isEditableVideo(pathAt(m, idx[0])) ? [{ label: 'Edit video', icon: 'video', run: () => openVideoEditor(pathAt(m, idx[0])) } as MenuItem] : []),
+      ...(single && !allDirs && !isCloud(m.flags[idx[0]]) && isEditableVideo(pathAt(m, idx[0]), m.sizes[idx[0]]) ? [{ label: 'Edit video', icon: 'video', run: () => openVideoEditor(pathAt(m, idx[0])) } as MenuItem] : []),
       ...(single && allDirs ? [{ cmd: 'shell.terminal' } as MenuItem] : []),
       // Search results live anywhere: jump to the folder that holds the item.
       ...(single && t.search() ? [{ cmd: 'item.openLocation' } as MenuItem] : []),

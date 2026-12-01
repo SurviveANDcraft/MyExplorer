@@ -7,6 +7,7 @@ import { Ann, fmtTime, gaps, snapFrame } from './model';
 import { VxIcon, VxIconName } from './icons';
 
 const THUMB_H = 52;
+const LANE_H = 24;
 const ANN_ICON: Record<Ann['kind'], VxIconName> = { text: 'text', arrow: 'arrow', rect: 'rect', blur: 'blur' };
 const ANN_LABEL: Record<Ann['kind'], string> = { text: 'Text', arrow: 'Arrow', rect: 'Box', blur: 'Blur' };
 let reqSeq = 0;
@@ -266,6 +267,18 @@ export function Timeline(p: { ed: Editor; api: (a: TimelineApi) => void }) {
   const gapList = createMemo(() => gaps(ed.doc().segs, ed.dur()));
   const annLabel = (a: Ann) => (a.kind === 'text' ? a.text.split('\n')[0] || 'Text' : ANN_LABEL[a.kind]);
   const W = (a: number, b: number) => Math.max(0, tx(b) - tx(a));
+  /** Annotations that don't overlap in time share a row. */
+  const lanes = createMemo(() => {
+    const ends: number[] = [];
+    const of = new Map<number, number>();
+    for (const a of [...ed.doc().anns].sort((x, y) => x.start - y.start || x.id - y.id)) {
+      let i = ends.findIndex((e) => e <= a.start + 1e-6);
+      if (i < 0) { i = ends.length; ends.push(0); }
+      ends[i] = a.end;
+      of.set(a.id, i);
+    }
+    return { of, count: Math.max(1, ends.length) };
+  });
 
   return (
     <div class="vx-tl" ref={root} onWheel={onWheel}><div class="vx-tl-in">
@@ -302,17 +315,15 @@ export function Timeline(p: { ed: Editor; api: (a: TimelineApi) => void }) {
         </Show>
       </div>
       <Show when={ed.doc().anns.length}>
-        <div class="vx-lanes">
+        <div class="vx-lanes" style={{ height: `${lanes().count * LANE_H}px` }}>
           <For each={ed.doc().anns}>{(a) => (
-            <div class="vx-lane">
-              <div class="vx-bar" classList={{ sel: ed.sel()?.kind === 'ann' && (ed.sel() as { id: number }).id === a.id, light: a.color === '#ffffff' || a.kind === 'blur' }}
-                style={{ transform: `translateX(${tx(a.start)}px)`, width: `${Math.max(6, W(a.start, a.end))}px`, '--c': a.kind === 'blur' ? 'var(--text-3)' : a.color }}
-                onPointerDown={(e) => annDrag(e, a, 'move')}>
-                <div class="vx-bar-e vx-bar-s" onPointerDown={(e) => annDrag(e, a, 'start')} />
-                <VxIcon name={ANN_ICON[a.kind]} size={12} />
-                <span class="vx-bar-label">{annLabel(a)}</span>
-                <div class="vx-bar-e vx-bar-en" onPointerDown={(e) => annDrag(e, a, 'end')} />
-              </div>
+            <div class="vx-abar" classList={{ sel: ed.sel()?.kind === 'ann' && (ed.sel() as { id: number }).id === a.id, light: a.color === '#ffffff' || a.kind === 'blur' }}
+              style={{ transform: `translate(${tx(a.start)}px, ${(lanes().of.get(a.id) ?? 0) * LANE_H}px)`, width: `${Math.max(6, W(a.start, a.end))}px`, '--c': a.kind === 'blur' ? 'var(--text-3)' : a.color }}
+              onPointerDown={(e) => annDrag(e, a, 'move')} data-tip={`${annLabel(a)}: drag to move in time, drag an edge to change when it shows`}>
+              <div class="vx-abar-e vx-abar-s" onPointerDown={(e) => annDrag(e, a, 'start')} />
+              <VxIcon name={ANN_ICON[a.kind]} size={12} />
+              <span class="vx-abar-label">{annLabel(a)}</span>
+              <div class="vx-abar-e vx-abar-en" onPointerDown={(e) => annDrag(e, a, 'end')} />
             </div>
           )}</For>
         </div>

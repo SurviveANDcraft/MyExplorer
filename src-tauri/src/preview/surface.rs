@@ -128,16 +128,6 @@ pub fn place(hwnd: isize, x: i32, y: i32, w: i32, h: i32, visible: bool) {
     }
 }
 
-/// Like `place`, but at the bottom of the z-order, under the webview: wherever the page is
-/// transparent the surface shows through, and page content draws on top of it.
-pub fn place_under(hwnd: isize, x: i32, y: i32, w: i32, h: i32, visible: bool) {
-    let flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-    // SAFETY: positioning our own child window; async so the caller never waits on the UI thread.
-    unsafe {
-        let _ = SetWindowPos(HWND(hwnd as *mut _), Some(HWND_BOTTOM), x, y, w.max(1), h.max(1), flags);
-    }
-}
-
 pub fn hide(hwnd: isize) {
     // SAFETY: hiding our own window asynchronously.
     unsafe {

@@ -106,6 +106,11 @@ fn keyframe_before(path: &str, t: f64) -> AppResult<f64> {
     if t <= 0.0 {
         return Ok(0.0);
     }
+    keyframe_ts(path, t).map(|(pts, _)| pts)
+}
+
+/// The keyframe at or before `t`: (presentation time, decode time), source seconds.
+fn keyframe_ts(path: &str, t: f64) -> AppResult<(f64, f64)> {
     let out = ffmpeg()?
         .args(["-loglevel", "info", "-ss", &format!("{t:.6}"), "-i", path, "-map", "0:v:0", "-c", "copy", "-copyts", "-frames:v", "1", "-f", "framecrc", "-"])
         .stdout(Stdio::piped())
@@ -128,8 +133,8 @@ fn keyframe_before(path: &str, t: f64) -> AppResult<f64> {
         } else if !l.starts_with('#') {
             let cols: Vec<&str> = l.split(',').map(str::trim).collect();
             if cols.len() >= 3 {
-                if let (Some(tb), Ok(pts)) = (tb, cols[2].parse::<f64>()) {
-                    return Ok((pts * tb - start).max(0.0));
+                if let (Some(tb), Ok(dts), Ok(pts)) = (tb, cols[1].parse::<f64>(), cols[2].parse::<f64>()) {
+                    return Ok(((pts * tb - start).max(0.0), dts * tb - start));
                 }
             }
         }
@@ -285,7 +290,9 @@ fn out_ranges(segs: &[[f64; 2]], speed: f64, s0: f64, s1: f64) -> Vec<(f64, f64)
 }
 
 fn enable_expr(r: &[(f64, f64)]) -> String {
-    r.iter().map(|(a, b)| format!("between(t,{a:.4},{b:.4})")).collect::<Vec<_>>().join("+")
+    // Half-open [a, b): the frame at the end time no longer shows it. Both edges sit half a
+    // millisecond early so rounding can't move them past a frame time.
+    r.iter().map(|(a, b)| format!("gte(t,{:.4})*lt(t,{:.4})", a - 0.0005, b - 0.0005)).collect::<Vec<_>>().join("+")
 }
 
 fn even(v: i64) -> i64 {
@@ -333,6 +340,8 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
     chain.push("setsar=1".into());
     if (s.speed - 1.0).abs() > 1e-6 {
         chain.push(format!("setpts=PTS/{:.6}", s.speed));
+        // Back to the source frame rate by picking frames evenly (2× keeps every other one).
+        chain.push(format!("fps={:.6}", if s.fps > 1.0 { s.fps } else { 30.0 }));
     }
     g += &format!("[vc]{}[vb0];", chain.join(","));
     let mut cur = "vb0".to_string();
@@ -346,10 +355,16 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
         let y = (b.y as i64).clamp(0, oh - 2);
         let w = (b.w as i64).min(ow - x).max(2);
         let h = (b.h as i64).min(oh - y).max(2);
-        let sigma = (w.min(h) as f64 / 5.0).clamp(12.0, 64.0);
+        // Shrink hard, grow back smoothly, soften: the detail is gone for good. Same recipe as
+        // the live preview (editor.ts).
+        let m = w.min(h);
+        let f = ((m as f64 / 10.0).round() as i64).clamp(4, 40);
+        let sw = ((w as f64 / f as f64).round() as i64).max(2);
+        let sh = ((h as f64 / f as f64).round() as i64).max(2);
+        let soft = ((f as f64 / 2.0).round() as i64).min(m / 2 - 1).max(1);
         k += 1;
         g += &format!(
-            "[{cur}]split=2[bm{k}][bs{k}];[bs{k}]crop={w}:{h}:{x}:{y},gblur=sigma={sigma:.1}:steps=4[bb{k}];[bm{k}][bb{k}]overlay={x}:{y}:enable='{}'[vb{k}];",
+            "[{cur}]split=2[bm{k}][bs{k}];[bs{k}]crop={w}:{h}:{x}:{y},scale={sw}:{sh}:flags=area,scale={w}:{h}:flags=bilinear,avgblur=sizeX={soft}[bb{k}];[bm{k}][bb{k}]overlay={x}:{y}:enable='{}'[vb{k}];",
             enable_expr(&r)
         );
         cur = format!("vb{k}");
@@ -398,7 +413,8 @@ fn encoder_args(enc: &str, bitrate: u64) -> Vec<String> {
     if enc == "h264_mf" && engine().hardware {
         out.extend(["-hw_encoding".into(), "1".into()]);
     }
-    out.extend(["-profile:v".into(), "high".into()]);
+    // High profile (h264_mf only takes the numeric id, and otherwise falls back to Baseline).
+    out.extend(["-profile:v".into(), if enc == "h264_mf" { "100" } else { "high" }.into()]);
     out
 }
 
@@ -438,31 +454,90 @@ pub fn export(s: Spec) -> AppResult<String> {
     // gain or lose a frame.
     let q = 0.25 / fps;
     if s.lossless {
-        // Starts are keyframe times; seeking lands on the keyframe at or before the target, so
-        // aim a hair after it to never fall back to the previous one through rounding.
-        let eps = q.min(0.001);
-        if s.segments.len() == 1 {
-            let [a, b] = s.segments[0];
+        // Starts are keyframe times (seek to them exactly: aiming past one would hide it behind
+        // the edit list). A stream copy stops at a decode time, and B-frames are stored out of
+        // order, so an end on a keyframe stops at that keyframe's decode time: everything shown
+        // before it, nothing after. Any other end (the video's own end) keeps everything up to it.
+        let ends: Vec<f64> = {
+            let handles: Vec<_> = s
+                .segments
+                .iter()
+                .map(|&[_, b]| {
+                    let src = s.src.clone();
+                    std::thread::spawn(move || match keyframe_ts(&src, b + q) {
+                        Ok((pts, dts)) if (pts - b).abs() < 2.0 * q => dts,
+                        _ => b - q,
+                    })
+                })
+                .collect();
+            handles.into_iter().zip(&s.segments).map(|(h, [_, b])| h.join().unwrap_or(b - q)).collect()
+        };
+        let part = |c: &mut Command, a: f64, end: f64| {
             if a > 0.0 {
-                c.args(["-ss", &format!("{:.6}", a + eps)]);
+                c.args(["-ss", &format!("{a:.6}")]);
             }
-            c.args(["-to", &format!("{:.6}", b - q), "-i", &s.src]);
+            c.args(["-to", &format!("{end:.6}"), "-i", &s.src]);
+        };
+        if s.segments.len() == 1 {
+            part(&mut c, s.segments[0][0], ends[0]);
         } else {
-            let list = work.join("parts.ffconcat");
-            let esc = s.src.replace('\'', "'\\''");
+            // Cut each part on its own (exact, as above), then join the finished parts: joining
+            // straight from the source with in/out points loses the first frame of later parts.
             let mut txt = String::from("ffconcat version 1.0\n");
-            for [a, b] in &s.segments {
-                let inp = if *a > 0.0 { a + eps } else { 0.0 };
-                txt += &format!("file '{esc}'\ninpoint {inp:.6}\noutpoint {:.6}\n", b - q);
+            for (i, ([a, _], end)) in s.segments.iter().zip(&ends).enumerate() {
+                let f = work.join(format!("p{i}.{ext}"));
+                let mut pc = ffmpeg()?;
+                pc.args(["-y", "-loglevel", "error"]);
+                part(&mut pc, *a, *end);
+                pc.args(["-map", "0:v:0"]);
+                if s.audio && !s.mute {
+                    pc.args(["-map", "0:a?"]);
+                }
+                let log = work.join(format!("p{i}.log"));
+                pc.args(["-c", "copy", "-f", fmt_for(ext)]).arg(&f).stdout(Stdio::null()).stderr(std::fs::File::create(&log)?);
+                let ch = pc.spawn().map_err(|e| AppError::io(format!("Couldn't start the export: {e}")))?;
+                let slot = Arc::new(Mutex::new(Some(ch)));
+                JOBS.lock().insert(job, slot.clone());
+                if CANCELLED.lock().contains(&job) {
+                    if let Some(ch) = slot.lock().as_mut() {
+                        let _ = ch.kill();
+                    }
+                }
+                // Poll, so Cancel can reach the process meanwhile.
+                let st = loop {
+                    let r = slot.lock().as_mut().map(|ch| ch.try_wait());
+                    match r {
+                        Some(Ok(Some(st))) => break Some(st),
+                        Some(Ok(None)) => std::thread::sleep(std::time::Duration::from_millis(15)),
+                        _ => break None,
+                    }
+                };
+                JOBS.lock().remove(&job);
+                if CANCELLED.lock().remove(&job) {
+                    cleanup(true);
+                    return Err(AppError::cancelled());
+                }
+                if !st.is_some_and(|s| s.success()) {
+                    let e = std::fs::read_to_string(&log).unwrap_or_default();
+                    cleanup(true);
+                    return Err(AppError::io(format!("Export failed: {}", e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the export engine stopped").trim())));
+                }
+                emit("vedit:progress", Progress { job, frac: (i + 1) as f64 / (s.segments.len() + 1) as f64, eta: -1.0, phase: "encoding" });
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                txt += &format!("file '{name}'\n");
             }
+            let list = work.join("parts.ffconcat");
             std::fs::write(&list, txt)?;
             c.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
+            // The original's tags (creation date…) come from the original.
+            c.arg("-i").arg(&s.src);
         }
         c.args(["-map", "0:v:0"]);
         if s.audio && !s.mute {
             c.args(["-map", "0:a?"]);
         }
-        c.args(["-c", "copy", "-map_metadata", "0", "-avoid_negative_ts", "make_zero"]);
+        let meta = if s.segments.len() == 1 { "0" } else { "1" };
+        c.args(["-c", "copy", "-map_metadata", meta, "-avoid_negative_ts", "make_zero"]);
         if matches!(ext, "mp4" | "m4v" | "mov") {
             c.args(["-movflags", "+faststart"]);
         }
@@ -491,7 +566,8 @@ pub fn export(s: Spec) -> AppResult<String> {
         } else {
             c.arg("-an");
         }
-        c.args(["-r", &format!("{fps:.6}")]);
+        // The exact edited length: the last frame keeps its source duration otherwise.
+        c.args(["-r", &format!("{fps:.6}"), "-t", &format!("{total:.6}")]);
         c.args(encoder_args(&eng.encoder, s.bitrate));
         c.args(["-map_metadata", "0", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4"]).arg(&tmp_out);
     }
