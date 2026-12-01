@@ -401,20 +401,23 @@ export function Timeline(p: { ed: Editor; api: (a: TimelineApi) => void }) {
         }
         const others = ed.clips().filter((x) => x.id !== id);
         const rest = others.reduce((s, x) => s + x.len, 0);
-        let g = Math.max(0, Math.min(rest, c.o + tAt(ev.clientX) - t0));
-        const slotOf = (gx: number) => {
+        const raw = c.o + tAt(ev.clientX) - t0;
+        const g0 = Math.max(0, Math.min(rest, raw));
+        // The drop slot follows the pointer: past a neighbour's middle, the clip goes after it.
+        const grab = Math.max(0, Math.min(c.len, t0 - c.o));
+        const slotOf = (pt: number) => {
           let to = 0, acc = 0;
-          for (const x of others) { if (gx + c.len / 2 > acc + x.len / 2) { to++; acc += x.len; } else break; }
+          for (const x of others) { if (pt > acc + x.len / 2) { to++; acc += x.len; } else break; }
           return { to, at: acc };
         };
         // Snap to: the slot it would drop into, the playhead, and the other clips' edges as they
         // stand while making room.
-        const slot = slotOf(g);
+        const slot = slotOf(raw + grab);
         const targets = [0, rest + c.len, slot.at, ed.opos()];
         let acc = 0;
         others.forEach((x, k) => { if (k === slot.to) acc += c.len; targets.push(acc, acc + x.len); acc += x.len; });
-        g = Math.max(0, Math.min(rest, snap(g, [0, c.len], targets, ev.altKey)));
-        setDrag({ k: 'move', id, from: c.i, to: slotOf(g).to, ghost: g });
+        const g = Math.max(0, Math.min(rest, snap(g0, [0, c.len], targets, ev.altKey)));
+        setDrag({ k: 'move', id, from: c.i, to: slotOf(raw + grab + (g - g0)).to, ghost: g });
       },
       up(ev) {
         const c = byId().get(id);

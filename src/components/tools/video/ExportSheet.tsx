@@ -163,7 +163,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   const estimate = () => {
     if (gif()) return gifEst() ?? null;
     if (lossless()) { const s = srcSize() ?? 0; return ed.dur() ? (s * keptLength(d().segs)) / ed.dur() : 0; }
-    if (plan()) return Math.min(limitBytes(), ((plan()!.video + (audio() ? plan()!.audio : 0)) * outLen()) / 8 * 1.01);
+    if (plan()) return plan()!.roomy ? ((plan()!.video + (audio() ? plan()!.audio : 0)) * outLen()) / 8 * 1.01 : limitBytes();
     return ((bitrate() + (audio() ? 192_000 : 0)) * outLen()) / 8 * 1.01;
   };
 
@@ -237,7 +237,8 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
     const e = estimate();
     if (gif() && gifEst.loading) return 'Estimating…';
     if (e == null) return '—';
-    return `${plan() ? '≤ ' : '≈ '}${fmtSize(Math.max(0, Math.round(e)))}`;
+    if (plan() && !plan()!.roomy) return `Under ${limitMb()} MB`;
+    return `≈ ${fmtSize(Math.max(0, Math.round(e)))}`;
   };
 
   return (

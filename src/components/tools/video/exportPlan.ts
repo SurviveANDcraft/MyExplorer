@@ -20,6 +20,8 @@ export interface SizePlan {
   audio: number;
   /** The picture was made smaller than asked so the limit could be met sharply. */
   scaled: boolean;
+  /** The limit is roomy: the best quality setting already fits, so the file comes out smaller. */
+  roomy: boolean;
   verdict: 'good' | 'low' | 'poor';
 }
 
@@ -46,7 +48,8 @@ export function sizePlan(o: {
   const verdict = bpp(dims) >= GOOD_BPP ? 'good' : bpp(dims) >= POOR_BPP ? 'low' : 'poor';
   // A low-quality fit: the largest size that still reaches the poor line looks better than the smallest.
   if (verdict === 'low') dims = cands.find((d) => bpp(d) >= POOR_BPP * 1.4) ?? dims;
-  return { dims, video: Math.round(Math.min(video, o.bestBitrate(dims))), audio, scaled: dims !== o.dims, verdict };
+  const best = o.bestBitrate(dims);
+  return { dims, video: Math.round(Math.min(video, best)), audio, scaled: dims !== o.dims, verdict, roomy: best < video };
 }
 
 /** GIF picture: `width` wide (never wider than the source), height from the aspect. */
