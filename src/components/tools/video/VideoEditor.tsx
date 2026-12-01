@@ -3,7 +3,7 @@
 import { batch, createEffect, createSignal, For, JSX, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js';
 import { revealPath } from '../../../commands/actions';
 import { keyCapture, runCommand } from '../../../commands/registry';
-import { IS_TAURI } from '../../../ipc/invoke';
+import { fileSrc, IS_TAURI } from '../../../ipc/invoke';
 import { baseName } from '../../../lib/fs';
 import { setDropOverride } from '../../../state/drag';
 import { openMenu, setQuickLook, toast } from '../../../state/ui';
@@ -255,8 +255,13 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean; onD
     if (ed.playing()) ed.player.ctl('pause');
     try {
       const path = await saveFrame(ed);
+      // Also put the picture itself on the clipboard (read straight back from the PNG just written).
+      const src = fileSrc(path);
+      const copied = !!src && await navigator.clipboard.write([new ClipboardItem({
+        'image/png': fetch(src).then((r) => r.blob()).then((b) => new Blob([b], { type: 'image/png' })),
+      })]).then(() => true, () => false);
       revealPath(path);
-      toast({ kind: 'success', text: `Saved ${baseName(path)}`, action: { label: 'Edit in Image editor', run: () => { import('../../../tools/actions').then((m) => m.openTool('image', { path })).catch(() => {}); } } });
+      toast({ kind: 'success', text: copied ? `Saved ${baseName(path)} and copied it` : `Saved ${baseName(path)}`, action: { label: 'Edit in Image editor', run: () => { import('../../../tools/actions').then((m) => m.openTool('image', { path })).catch(() => {}); } } });
     } catch (e) {
       toast({ kind: 'error', text: (e as { message?: string }).message ?? "Couldn't save the frame" });
     }
