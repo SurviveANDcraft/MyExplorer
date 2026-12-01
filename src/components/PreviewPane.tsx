@@ -9,6 +9,7 @@ import { activeTab, pathAt, previewIndex, selCount, selectedIndices, selectOnly,
 import { quickLook, setQuickLook, viewApi } from '../state/ui';
 import { EmptyState } from './EmptyState';
 import { Preview, PreviewTarget } from './Preview';
+import { ToolButtons } from './tools/ToolButtons';
 
 function focusedItem(t: Tab): PreviewTarget | null {
   const i = previewIndex(t);
@@ -98,6 +99,7 @@ export function QuickLook() {
               <div class="ql-head">
                 <span class="ql-name">{it.name}</span>
                 <span class="ql-hint">←/→ to browse · Enter to open · Space to close</span>
+                <ToolButtons path={it.path} name={it.name} flags={it.flags} compact onOpen={() => setQuickLook(false)} />
                 <button class="btn btn-icon btn-sm" aria-label="Close" onClick={() => setQuickLook(false)}><Icon name="close" size={14} /></button>
               </div>
               <Preview item={it} mode="look" />

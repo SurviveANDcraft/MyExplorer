@@ -4,7 +4,7 @@
 //! - "Save a copy" writes `name (edited).ext` next to the original (never overwrites anything).
 //! - "Replace original" writes a temp file, sends the original to the Recycle Bin, then moves the
 //!   new file into place. A private backup of the original makes the replace undoable from the app
-//!   for a day (`image_undo_replace`); the Recycle Bin copy stays as the long-term safety net.
+//!   for a day (`image_undo_replace`, or Ctrl+Z via the app's undo stack); the Recycle Bin copy stays as the long-term safety net.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -176,15 +176,21 @@ pub async fn save(orig: String, ext: String, mode: String, bytes: Vec<u8>) -> Ap
             let path = tauri::async_runtime::spawn_blocking(move || save_copy(&orig, &ext, &bytes))
                 .await
                 .map_err(|e| AppError::io(format!("Worker failed: {e}")))??;
+            crate::shellops::push_image_edit(&path, None);
             Ok(ImageSaved { path, undo: None })
         }
-        "replace" => replace(&orig, &ext, &bytes).await,
+        "replace" => {
+            let r = replace(&orig, &ext, &bytes).await?;
+            crate::shellops::push_image_edit(&r.path, r.undo);
+            Ok(r)
+        }
         _ => Err(AppError::unsupported("Unknown save mode")),
     }
 }
 
 /// Undo a replace: the edited file goes to the Recycle Bin and the original comes back where it was.
 pub async fn undo_replace(token: u64) -> AppResult<String> {
+    crate::shellops::forget_image_edit(token);
     let Some(r) = REPLACED.lock().remove(&token) else {
         return Err(AppError::not_found("This change can no longer be undone here. The original is in the Recycle Bin."));
     };

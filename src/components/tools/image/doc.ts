@@ -199,14 +199,13 @@ export function fitMark(m: Mark, a: Rect, b: Rect): Mark {
 /** Stroke widths and text sizes scale with the picture so marks read the same on any resolution. */
 export const SIZES = [0, 1, 2] as const;
 export function strokeFor(d: Doc, level: number) {
-  const { w, h } = baseSize(d);
-  const L = Math.max(w, h);
-  return Math.max([2, 3, 5][level], L * [0.0022, 0.0042, 0.008][level]);
+  // Relative to what is visible (the crop), so marks read the same on any picture size.
+  const L = Math.max(d.crop.w, d.crop.h);
+  return Math.max([3, 5, 8][level], L * [0.003, 0.0055, 0.01][level]);
 }
 export function textFor(d: Doc, level: number) {
-  const { w, h } = baseSize(d);
-  const L = Math.max(w, h);
-  return Math.max([13, 18, 28][level], L * [0.016, 0.025, 0.042][level]);
+  const L = Math.max(d.crop.w, d.crop.h);
+  return Math.max([16, 24, 36][level], L * [0.025, 0.04, 0.065][level]);
 }
 /** Redaction block size in source px: coarse enough that text underneath can't be read or reconstructed. */
 export function redactBlock(mode: RedactMode, w: number, h: number) {

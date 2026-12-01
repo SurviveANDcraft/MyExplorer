@@ -186,7 +186,7 @@ function Editor(p: { tab: Tab; path: string }) {
     const id = ++estSeq;
     setEstimate((e) => (e ? { ...e } : null));
     estTimer = window.setTimeout(() => {
-      workerRender(s.key, d, f, q, 1_200_000).then((res) => { if (id === estSeq) setEstimate({ size: res.size, exact: !res.scaled }); }, () => { if (id === estSeq) setEstimate(null); });
+      workerRender(s.key, s.img()!.blob, d, f, q, 1_200_000).then((res) => { if (id === estSeq) setEstimate({ size: res.size, exact: !res.scaled }); }, () => { if (id === estSeq) setEstimate(null); });
     }, 220);
   }));
   onCleanup(() => clearTimeout(estTimer));
@@ -199,9 +199,9 @@ function Editor(p: { tab: Tab; path: string }) {
     setBusy(mode);
     setSaveOpen(false);
     let toastId = 0;
-    const slow = window.setTimeout(() => { if (busy()) toastId = toast({ kind: 'progress', text: mode === 'copy' ? 'Saving a copy…' : 'Replacing the original…', progress: null }); }, 400);
+    const slow = window.setTimeout(() => { if (busy()) toastId = toast({ kind: 'progress', text: mode === 'copy' ? 'Saving a copy…' : 'Replacing the original…', progress: null }); }, 700);
     try {
-      const r = await workerRender(s.key, doc(), s.format(), s.quality());
+      const r = await workerRender(s.key, s.img()!.blob, doc(), s.format(), s.quality());
       const saved = await saveImage(p.path, extFor(s.format()), mode, r.bytes);
       s.markSaved();
       afterSave(saved.path, mode, saved.undo);
@@ -242,7 +242,7 @@ function Editor(p: { tab: Tab; path: string }) {
     if (!ready() || busy()) return;
     setBusy('clip');
     try {
-      await copyPng(workerRender(s.key, doc(), 'png', 1).then((r) => new Blob([r.bytes], { type: 'image/png' })));
+      await copyPng(workerRender(s.key, s.img()!.blob, doc(), 'png', 1).then((r) => new Blob([r.bytes], { type: 'image/png' })));
       toast({ kind: 'success', text: 'Copied to the clipboard', detail: `${out().w} × ${out().h} PNG` }, 2500);
     } catch (e) { toastError(e, "Couldn't copy the picture"); }
     finally { setBusy(null); }
@@ -339,6 +339,13 @@ function Editor(p: { tab: Tab; path: string }) {
           )}</For>
         </div>
         <div class="ie-actions">
+          <div class="ie-zoom">
+            <Btn icon="minus" tip="Zoom out (Ctrl+−)" disabled={!ready()} onClick={() => stage?.zoomBy(1 / 1.5)} />
+            <button class="ie-zoom-pct num" disabled={!ready()} data-tip="Actual size (Ctrl+1)" onClick={() => stage?.actual()}>{ready() ? `${zoom()}%` : '–'}</button>
+            <Btn icon="plus" tip="Zoom in (Ctrl+=)" disabled={!ready()} onClick={() => stage?.zoomBy(1.5)} />
+            <Btn icon="fit" tip="Fit to window (Ctrl+0)" disabled={!ready()} onClick={() => stage?.fit()} />
+          </div>
+          <Sep />
           <Btn icon="undo" tip="Undo (Ctrl+Z)" disabled={!s.canUndo()} onClick={() => s.undo()} />
           <Btn icon="redo" tip="Redo (Ctrl+Y)" disabled={!s.canRedo()} onClick={() => s.redo()} />
           <Btn icon="revert" tip="Reset all edits" disabled={!ready() || !isEdited(doc())} onClick={() => s.reset()} />
@@ -363,14 +370,6 @@ function Editor(p: { tab: Tab; path: string }) {
             <Options s={s} tool={s.tool()} setRatio={setRatio} onStraighten={onStraighten} startStraighten={() => setStraightening(true)} endStraighten={endStraighten}
               shapeLevelChange={shapeLevelChange} colorChange={colorChange} redactModeChange={redactModeChange} deleteSelected={deleteSelected}
               estimate={estimate()} done={() => setTool('none')} />
-          </Show>
-          <Show when={ready()}>
-            <div class="ie-zoom ie-float">
-              <Btn icon="minus" tip="Zoom out (Ctrl+−)" onClick={() => stage?.zoomBy(1 / 1.5)} />
-              <button class="ie-zoom-pct num" data-tip="Actual size (Ctrl+1)" onClick={() => stage?.actual()}>{zoom()}%</button>
-              <Btn icon="plus" tip="Zoom in (Ctrl+=)" onClick={() => stage?.zoomBy(1.5)} />
-              <Btn icon="fit" tip="Fit to window (Ctrl+0)" onClick={() => stage?.fit()} />
-            </div>
           </Show>
         </Show>
       </div>
@@ -404,7 +403,7 @@ function Options(p: {
 }) {
   const s = p.s;
   let el!: HTMLDivElement;
-  onMount(() => animate(el, [{ opacity: 0, transform: 'translateY(6px) scale(0.98)' }, { opacity: 1, transform: 'none' }], 'menu'));
+  onMount(() => animate(el, [{ opacity: 0, transform: 'translate(-50%, 6px) scale(0.98)' }, { opacity: 1, transform: 'translate(-50%, 0)' }], 'menu'));
   const d = s.doc;
   const swappable = () => { const r = s.ratio(); return r === '4:3' || r === '3:2' || r === '16:9' || (r === 'original' && baseSize(d()).w !== baseSize(d()).h); };
   const commitGeom = (f: (x: Doc) => Doc) => { const x = d(); s.commit(f(x), x); };
@@ -576,7 +575,7 @@ function SavePanel(p: { s: Session; name: string; out: { w: number; h: number };
       </button>
       <button class="ie-sp-action" onClick={() => p.onSave('replace')}>
         <span class="ie-sp-a-title">Replace original</span>
-        <span class="ie-sp-a-sub">{sameFmt() ? 'The original goes to the Recycle Bin' : `Saves ${stem}.${ext()}, the original goes to the Recycle Bin`}</span>
+        <span class="ie-sp-a-sub">{sameFmt() ? 'The original goes to the Recycle Bin' : `Saves ${stem}.${ext()}. The original goes to the Recycle Bin.`}</span>
         <kbd>Ctrl+Shift+S</kbd>
       </button>
     </div>

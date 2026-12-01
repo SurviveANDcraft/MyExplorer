@@ -63,21 +63,20 @@ function w(): Worker {
   return worker;
 }
 const post = (m: WorkerReq) => w().postMessage(m);
+/** The worker keeps one decoded picture (the last one used); a render for another re-sends its blob. */
 let loadedKey: string | null = null;
-let loadedBlob: Blob | null = null;
 export function workerLoad(key: string, blob: Blob) {
-  loadedBlob = blob;
   if (loadedKey === key) return;
   loadedKey = key;
   post({ type: 'load', key, blob });
 }
 export function workerDrop(key: string) {
   if (loadedKey !== key) return;
-  loadedKey = null; loadedBlob = null;
+  loadedKey = null;
   post({ type: 'drop', key });
 }
-export function workerRender(key: string, doc: Doc, format: Format, quality: number, maxPixels?: number): Promise<Extract<WorkerRes, { ok: true }>> {
-  if (loadedKey !== key && loadedBlob) workerLoad(key, loadedBlob);
+export function workerRender(key: string, blob: Blob, doc: Doc, format: Format, quality: number, maxPixels?: number): Promise<Extract<WorkerRes, { ok: true }>> {
+  workerLoad(key, blob);
   const id = ++seq;
   return new Promise((resolve, reject) => {
     waiting.set(id, (r) => (r.ok ? resolve(r) : reject(new Error(r.error))));

@@ -302,6 +302,8 @@ enum UndoOp {
     Rename { from: String, to: String },
     Move { pairs: Vec<(String, String)> },
     Copy { srcs: Vec<String>, dest_dir: String, created: Vec<String> },
+    /// Image editor save: undo recycles the saved copy, or restores the replaced original.
+    ImageEdit { path: String, replace_token: Option<u64> },
 }
 
 impl UndoOp {
@@ -316,6 +318,7 @@ impl UndoOp {
             UndoOp::Rename { from, .. } => format!("Rename '{}'", file_name(from)),
             UndoOp::Move { pairs } => many(pairs.len(), "Move", pairs.first().map(|p| p.0.as_str()).unwrap_or("")),
             UndoOp::Copy { srcs, .. } => many(srcs.len(), "Copy", srcs.first().map(|p| p.as_str()).unwrap_or("")),
+            UndoOp::ImageEdit { path, .. } => format!("Edit '{}'", file_name(path)),
         }
     }
 }
@@ -382,6 +385,17 @@ async fn run_inverse(op: &UndoOp) -> AppResult<UndoOp> {
             perform_async(items, RECYCLE_SILENT).await?;
             op.clone()
         }
+        UndoOp::ImageEdit { path, replace_token } => {
+            match replace_token {
+                Some(t) => {
+                    crate::imgedit::undo_replace(*t).await?;
+                }
+                None => {
+                    perform_async(vec![OpItem::Delete { src: path.clone() }], RECYCLE_SILENT).await?;
+                }
+            }
+            op.clone()
+        }
     })
 }
 
@@ -429,7 +443,21 @@ async fn run_forward(op: &UndoOp) -> AppResult<UndoOp> {
                 created: r.out.pairs.into_iter().map(|p| p.1).collect(),
             }
         }
+        UndoOp::ImageEdit { .. } => {
+            return Err(AppError::unsupported("Picture edits can't be redone. The edited picture is in the Recycle Bin."));
+        }
     })
+}
+
+/// Record an image editor save on the app's undo stack.
+pub fn push_image_edit(path: &str, replace_token: Option<u64>) {
+    push_undo(UndoOp::ImageEdit { path: path.to_string(), replace_token });
+}
+
+/// A replace undone from its toast: drop it from the stack so Ctrl+Z doesn't try again.
+pub fn forget_image_edit(token: u64) {
+    let mut h = HISTORY.lock();
+    h.undo.retain(|op| !matches!(op, UndoOp::ImageEdit { replace_token: Some(t), .. } if *t == token));
 }
 
 pub async fn undo() -> AppResult<Option<UndoResult>> {

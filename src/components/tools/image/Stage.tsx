@@ -687,7 +687,7 @@ export function Stage(p: { s: Session; api: (a: StageApi) => void; straightening
         </div>
       </Show>
       <canvas ref={canvas} class="ie-canvas" classList={{ ready: ready() }}
-        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        onPointerDown={onDown} onMouseDown={(e) => e.preventDefault()} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         onPointerLeave={() => { if (!drag) setHover(null); }}
         onWheel={onWheel} onContextMenu={(e) => e.preventDefault()}
         onDblClick={(e) => { if (s.tool() === 'none' || s.tool() === 'resize') { const v = view(); if (Math.abs(v.z - fitView().z) < 0.01) zoomAt(Math.max(1, v.z * 2) / v.z, devOf(e)); else animateTo(fitView(), true); } }} />
