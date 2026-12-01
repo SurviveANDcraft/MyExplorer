@@ -200,6 +200,11 @@ fn ensure_subclass() {
 
 /// Create the overlay window if needed. Off the main thread (window creation waits on it).
 fn ensure(app: &AppHandle) -> AppResult<()> {
+    // One creation at a time: placements arrive in bursts while the first window is still being
+    // built, and each would otherwise build its own (the extra one stayed on screen, unplaced,
+    // swallowing the pointer over the stage).
+    static CREATING: Mutex<()> = Mutex::new(());
+    let _g = CREATING.lock();
     if app.get_webview_window(LABEL).is_some() {
         return Ok(());
     }

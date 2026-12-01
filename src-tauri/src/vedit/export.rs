@@ -477,12 +477,27 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
             continue;
         }
         let (x, y, w, h) = blur_box(b, ow, oh);
+        let mut crop = format!("crop={w}:{h}:{x}:{y}");
         // Crop, then hide the detail inside the box only (the preview shader samples the same
         // way, see fx.rs): Gaussian blur, pixel blocks, or a solid fill.
         let hide = match b.kind {
             1 => format!("pixelize=w={0}:h={0}", (b.amount.round() as i64).max(2)),
             2 => format!("drawbox=x=0:y=0:w=iw:h=ih:t=fill:color=0x{:02x}{:02x}{:02x}@1", b.color[0], b.color[1], b.color[2]),
-            _ if b.amount > 0.0 => format!("gblur=sigma={:.3}:steps=3", b.amount.max(0.5)),
+            _ if b.amount > 0.0 => {
+                let blur = format!("gblur=sigma={:.3}:steps=3", b.amount.max(0.5));
+                // FFmpeg's gblur crashes on a width that isn't a multiple of 4: blur a slightly
+                // wider strip of the picture and cut the box back out of it.
+                let w4 = (w + 3) / 4 * 4;
+                if w4 == w {
+                    blur
+                } else if w4 <= ow {
+                    let x4 = x.min(ow - w4);
+                    crop = format!("crop={w4}:{h}:{x4}:{y}");
+                    format!("{blur},crop={w}:{h}:{}:0", x - x4)
+                } else {
+                    format!("pad={w4}:{h},{blur},crop={w}:{h}:0:0")
+                }
+            }
             _ => {
                 // Older documents: shrink hard, grow back smoothly, soften.
                 let m = w.min(h);
@@ -494,7 +509,7 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
             }
         };
         k += 1;
-        g += &format!("[{cur}]split=2[bm{k}][bs{k}];[bs{k}]crop={w}:{h}:{x}:{y},{hide}[bb{k}];");
+        g += &format!("[{cur}]split=2[bm{k}][bs{k}];[bs{k}]{crop},{hide}[bb{k}];");
         if b.masked() {
             g += &format!("[bb{k}][{mi}:v]alphamerge[bq{k}];");
             mi += 1;
@@ -514,12 +529,26 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
         let mut f = vec!["format=rgba".to_string()];
         if o.fade_in > 0.0 || o.fade_out > 0.0 {
             // A looped still (see export): fade its alpha at the first start and the last end.
+            // Timed from the annotation's own start and end like the preview, even when they were
+            // cut away (a saved frame, or a clip starting midway): the fade is then already
+            // under way, so the times are shifted to stay positive.
             let (a, b) = (r[0].0, r[r.len() - 1].1);
+            let mut segs = s.segments.iter().filter(|[sa, sb]| sb.min(o.end) > sa.max(o.start));
+            let lead_in = segs.clone().next().map_or(0.0, |[sa, _]| (sa.max(o.start) - o.start) / s.speed);
+            let lead_out = segs.next_back().map_or(0.0, |[_, sb]| (o.end - sb.min(o.end)) / s.speed);
+            let (st_in, st_out) = (a - lead_in, b + lead_out - o.fade_out);
+            let shift = (-st_in).max(-st_out).max(0.0);
+            if shift > 0.0 {
+                f.push(format!("setpts=PTS+{shift:.4}/TB"));
+            }
             if o.fade_in > 0.0 {
-                f.push(format!("fade=t=in:st={a:.4}:d={:.4}:alpha=1", o.fade_in));
+                f.push(format!("fade=t=in:st={:.4}:d={:.4}:alpha=1", st_in + shift, o.fade_in));
             }
             if o.fade_out > 0.0 {
-                f.push(format!("fade=t=out:st={:.4}:d={:.4}:alpha=1", (b - o.fade_out).max(a), o.fade_out));
+                f.push(format!("fade=t=out:st={:.4}:d={:.4}:alpha=1", st_out + shift, o.fade_out));
+            }
+            if shift > 0.0 {
+                f.push(format!("setpts=PTS-{shift:.4}/TB"));
             }
         }
         // Onto YUV video: convert the colours with the video's own matrix (the default is BT.601,
@@ -829,11 +858,9 @@ fn export_once(s: Spec) -> AppResult<String> {
             }
             c.args(["-to", &format!("{:.6}", b - q), "-i", &s.src]);
         }
-        for (j, o) in s.overlays.iter().enumerate() {
-            let f = work.join(format!("o{j}.png"));
-            std::fs::write(&f, b64decode(&o.png))?;
-            c.arg("-i").arg(&f);
-        }
+        // The same effect inputs as a video (looped overlays for fades, redaction masks, the
+        // colour LUT): the graph below refers to them.
+        effect_inputs(&mut c, &s, &work, fps, total)?;
         let mut gs = s.clone();
         gs.audio = false;
         let (g, _) = graph(&gs, "gif");

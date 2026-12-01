@@ -219,6 +219,10 @@ export function Layer() {
         const sx = snap1([b0.x + dx, b0.x + dx + b0.w / 2, b0.x + dx + b0.w], v.x, v.w, !ev.altKey);
         const sy = snap1([b0.y + dy, b0.y + dy + b0.h / 2, b0.y + dy + b0.h], v.y, v.h, !ev.altKey);
         dx += sx.d; dy += sy.d;
+        // Part of it always stays on the picture, so it can't be lost off the edge.
+        const kx = Math.min(b0.w, 24 / geo()!.k), ky = Math.min(b0.h, 24 / geo()!.k);
+        dx = Math.max(v.x + kx - b0.x - b0.w, Math.min(v.x + v.w - kx - b0.x, dx));
+        dy = Math.max(v.y + ky - b0.y - b0.h, Math.min(v.y + v.h - ky - b0.y, dy));
         setGuides({ x: sx.at, y: sy.at });
         patch(a0.id, { x: a0.x + dx, y: a0.y + dy });
       },
