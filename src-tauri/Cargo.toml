@@ -13,7 +13,7 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,6 +33,7 @@ ignore = "0.4.30"
 calamine = { version = "0.38", default-features = false }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+webview2-com = "0.39"
 
 [dependencies.windows]
 version = "0.62"

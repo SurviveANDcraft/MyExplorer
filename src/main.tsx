@@ -13,7 +13,8 @@ import { invoke, IS_TAURI, listen } from './ipc/invoke';
 import type { LaunchReq } from './ipc/types';
 import { initSettings, settings } from './state/settings';
 import { loadSystem } from './state/system';
-import { expectSelection, newTab } from './state/tabs';
+import { discardTab, expectSelection, newTab } from './state/tabs';
+import { bootMode, initParking, showWhenPainted } from './anywhere/bridge';
 import { initUpdater } from './state/updater';
 import { initSession } from './state/session';
 
@@ -29,12 +30,22 @@ async function boot() {
   registerCommands();
   await initSettings();
   loadSystem();
-  const launch = IS_TAURI ? await invoke('take_launch').catch(() => null) : null;
+  const mode = await bootMode();
+  const launch = mode.launch ?? (IS_TAURI ? await invoke('take_launch').catch(() => null) : null);
   const start = settings.startup;
-  if (launch?.path) openRequest(launch);
-  else newTab(start && start !== 'home' ? { kind: 'dir', path: start } : { kind: 'home' });
+  const first = launch?.path ? openRequest(launch) : newTab(start && start !== 'home' ? { kind: 'dir', path: start } : { kind: 'home' });
   listen('app:open', (r) => openRequest(r));
   render(() => <App />, document.getElementById('root')!);
+  initParking();
+  if (mode.parked) {
+    // Closed to the tray (or started with Windows): wait hidden until opened, then start as a launch would.
+    const r = await mode.unparked;
+    if (r?.path) { openRequest(r); discardTab(first); }
+    initSession(!!r?.path);
+    showWhenPainted();
+    initUpdater();
+    return;
+  }
   initSession(!!launch?.path);
   if (IS_TAURI) {
     requestAnimationFrame(() => requestAnimationFrame(async () => {

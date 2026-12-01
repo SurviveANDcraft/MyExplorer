@@ -14,5 +14,7 @@ export default defineConfig({
     outDir: 'dist',
     target: 'chrome110',
     sourcemap: false,
+    // The floating "Search from anywhere" box is its own small page.
+    rollupOptions: { input: { main: 'index.html', search: 'search.html' } },
   },
 });

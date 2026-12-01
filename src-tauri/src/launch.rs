@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::AppHandle;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,11 +55,9 @@ pub fn take_initial() -> Option<LaunchReq> {
 
 /// A second launch was forwarded here: open it in a new tab and bring the window forward.
 pub fn on_second_instance(app: &AppHandle, argv: Vec<String>, cwd: String) {
-    let req = parse(&argv, &cwd);
-    let _ = app.emit("app:open", req);
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+    // A sign-in launch while we already run (resident in the tray): nothing to show.
+    if crate::anywhere::background_launch(&argv) {
+        return;
     }
+    crate::anywhere::show_main(app, Some(parse(&argv, &cwd)));
 }
