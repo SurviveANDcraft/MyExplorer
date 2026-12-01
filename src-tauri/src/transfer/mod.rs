@@ -10,11 +10,16 @@
 //!   administrator rights is handed to the shell (`IFileOperation`) so the elevation prompt works.
 //! - Progress is pushed to the UI as `transfer:update`, at most ~10 times a second.
 
+pub mod delete;
 pub mod drives;
 mod plan;
 mod run;
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod delete_bench;
+#[cfg(test)]
+mod delete_tests;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +47,10 @@ pub use plan::Conflict;
 pub enum Mode {
     Copy,
     Move,
+    /// Permanent delete (MyExplorer's engine).
+    Delete,
+    /// Move to the Recycle Bin (Windows' shell does the work).
+    Recycle,
 }
 
 /// Answer to a conflict.
@@ -146,6 +155,7 @@ pub struct Inner {
     pub run_ms: u64,
     samples: VecDeque<(Instant, u64, u64)>,
     speed: f64,
+    fspeed: f64,
     eta_ms: Option<u64>,
     waiter: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -246,6 +256,8 @@ pub struct JobView {
     /// Totals are still growing (the walk hasn't finished).
     pub counting: bool,
     pub bytes_per_sec: f64,
+    /// Items per second (what matters for deletes).
+    pub files_per_sec: f64,
     pub eta_ms: Option<u64>,
     pub current: String,
     pub errors: Vec<FileError>,
@@ -282,6 +294,7 @@ fn view(j: &Job) -> JobView {
             let rb = (db - b0) as f64 / dt;
             let rf = (df - f0) as f64 / dt;
             g.speed = if g.speed == 0.0 { rb } else { g.speed * 0.6 + rb * 0.4 };
+            g.fspeed = if g.fspeed == 0.0 { rf } else { g.fspeed * 0.6 + rf * 0.4 };
             let have_totals = !counting || j.hint_files.load(Ordering::Relaxed) > 0;
             let by_bytes = (rb > 0.0).then(|| tb.saturating_sub(db) as f64 / rb);
             let by_files = (rf > 0.0).then(|| tf.saturating_sub(df) as f64 / rf);
@@ -330,6 +343,7 @@ fn view(j: &Job) -> JobView {
         done_bytes: db,
         counting,
         bytes_per_sec: if g.state == State::Running { g.speed } else { 0.0 },
+        files_per_sec: if g.state == State::Running { g.fspeed } else { 0.0 },
         eta_ms: if g.state == State::Running { g.eta_ms } else { None },
         current: g.current.clone(),
         errors: g.errors.iter().take(200).cloned().collect(),
@@ -388,7 +402,11 @@ fn schedule() {
         drop(g);
         let j = j.clone();
         let _ = std::thread::Builder::new().name(format!("transfer-{}", j.id)).spawn(move || {
-            run::execute(&j);
+            match j.mode {
+                Mode::Delete => delete::execute(&j),
+                Mode::Recycle => delete::execute_recycle(&j),
+                _ => run::execute(&j),
+            }
             finish(&j);
             schedule();
         });
@@ -403,11 +421,16 @@ fn finish(j: &Arc<Job>) {
     g.run_ms = g.started.map(|s| s.elapsed().as_millis() as u64).unwrap_or(0);
     g.current.clear();
     j.counting.store(false, Ordering::Relaxed);
+    let deleting = matches!(j.mode, Mode::Delete | Mode::Recycle);
     if j.origin == Origin::User && !g.fresh.is_empty() {
         let fresh = g.fresh.clone();
-        g.undo_seq = Some(crate::shellops::push_transfer_undo(j.mode == Mode::Move, fresh, &j.dest_dir));
+        g.undo_seq = Some(match j.mode {
+            // (original path, its identity in the Recycle Bin)
+            Mode::Recycle => crate::shellops::push_recycle_undo(fresh),
+            _ => crate::shellops::push_transfer_undo(j.mode == Mode::Move, fresh, &j.dest_dir),
+        });
     }
-    if j.origin == Origin::User {
+    if j.origin == Origin::User && !deleting {
         let srcs: Vec<(String, bool)> = g
             .tops
             .iter()
@@ -418,7 +441,14 @@ fn finish(j: &Arc<Job>) {
     if let Some(w) = g.waiter.take() {
         let _ = w.send(());
     }
+    let gone: Vec<String> = if deleting { g.tops.iter().map(|t| t.src.clone()).collect() } else { Vec::new() };
     drop(g);
+    if !gone.is_empty() {
+        // Search and folder sizes drop deleted items now, not when the watcher catches up.
+        crate::index::forget(&gone);
+        // (Many tops: their parents, below, cover the sizes that are still shown.)
+        crate::dirsize::invalidate_many(&gone[..gone.len().min(64)]);
+    }
     // Changes made outside a watched folder still need fresh sizes.
     let dirs: Vec<String> = view(j).dirs;
     crate::dirsize::invalidate_many(&dirs);
@@ -461,6 +491,7 @@ fn new_job(mode: Mode, origin: Origin, dest_dir: String, tops: Vec<Top>, strateg
             run_ms: 0,
             samples: VecDeque::new(),
             speed: 0.0,
+            fspeed: 0.0,
             eta_ms: None,
             waiter: None,
         }),
@@ -550,6 +581,66 @@ pub async fn transfer_start(paths: Vec<String>, dest_dir: String, mode: Mode) ->
         bump();
     }
     Ok(StartResult { job: Some(view(&j)), conflicts: p.conflicts })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteStart {
+    /// None: Windows' own delete did it (drive roots, system, cloud and network locations,
+    /// exactly as before) and it has finished.
+    pub job: Option<JobView>,
+}
+
+/// Delete: to the Recycle Bin (Windows does it, as a job in the panel), or permanently
+/// (after the usual confirmation) with MyExplorer's engine where that is safe.
+#[tauri::command]
+pub async fn delete_start(paths: Vec<String>, permanent: bool) -> AppResult<DeleteStart> {
+    let mut seen = HashSet::new();
+    let paths: Vec<String> = paths.iter().map(|p| crate::util::norm_path(p)).filter(|p| seen.insert(p.to_lowercase())).collect();
+    // Items inside another selected item go with it.
+    let paths: Vec<String> = paths
+        .iter()
+        .filter(|p| {
+            let l = p.to_lowercase();
+            !paths.iter().any(|q| {
+                let ql = q.to_lowercase();
+                ql != l && l.starts_with(&format!("{}\\", ql.trim_end_matches('\\')))
+            })
+        })
+        .cloned()
+        .collect();
+    if paths.is_empty() {
+        return Ok(DeleteStart { job: None });
+    }
+    let mode = if permanent { Mode::Delete } else { Mode::Recycle };
+    let ps = paths.clone();
+    let (shell, strategy) = tauri::async_runtime::spawn_blocking(move || {
+        let tops: Vec<Top> = ps.iter().map(|p| Top { src: p.clone(), dst: String::new() }).collect();
+        if !permanent {
+            // Deletes never wait behind a copy (no disks claimed).
+            return (false, Strategy { parallel: 1, disks: Vec::new(), label: "Recycle Bin".into(), unbuffered_from: u64::MAX });
+        }
+        let shell = ps.iter().any(|p| delete::shell_only(p));
+        let mut s = delete::strategy(&tops);
+        s.disks.clear();
+        (shell, s)
+    })
+    .await
+    .map_err(|e| AppError::io(e.to_string()))?;
+    if shell {
+        // Exactly the old path: the shell's confirmation, progress, permission prompts.
+        crate::shellops::delete(paths, true).await?;
+        return Ok(DeleteStart { job: None });
+    }
+    if permanent && !crate::shellops::confirm_permanent_delete(&paths).await {
+        return Err(AppError::cancelled());
+    }
+    let dest = parent_of(&paths[0]).unwrap_or("").to_string();
+    let tops: Vec<Top> = paths.into_iter().map(|src| Top { src, dst: String::new() }).collect();
+    let j = new_job(mode, Origin::User, dest, tops, strategy, State::Queued);
+    add_job(j.clone());
+    schedule();
+    Ok(DeleteStart { job: Some(view(&j)) })
 }
 
 /// Answer a job's conflicts and queue it. `answers`: index into the job's conflict list → answer.

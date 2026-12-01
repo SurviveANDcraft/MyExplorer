@@ -8,6 +8,7 @@ import { diskChanged, undo } from '../commands/actions';
 import { setSettings, settings } from './settings';
 import { drives, indexStatus } from './system';
 import { toast, toastError } from './ui';
+import { startDelete, undoJob } from './transfers';
 
 /** Mirrors `disk.rs` categories (index = id). */
 export const CATS = [
@@ -155,24 +156,34 @@ export async function removePaths(paths: string[], permanent: boolean) {
   setGoneV((v) => v + 1);
   const n = ps.length;
   const what = n === 1 ? `"${baseName(ps[0])}"` : `${n} items`;
+  let r: Awaited<ReturnType<typeof startDelete>>;
   try {
-    await invoke('delete', { paths: ps, permanent });
+    // A job like every delete (panel + Retry when something fails); the toast is ours.
+    r = await startDelete(ps, permanent, null, true);
   } catch (e) {
+    r = 'cancelled';
+    if ((e as { code?: string }).code !== 'cancelled') toastError(e, `Couldn't delete ${what}`);
+  }
+  if (r === 'cancelled') {
     for (const p of ps) gone.delete(p.toLowerCase());
     setGoneV((v) => v + 1);
-    if ((e as { code?: string }).code !== 'cancelled') toastError(e, `Couldn't delete ${what}`);
     return;
   }
   await invoke('disk_forget', { paths: ps }).catch(() => {});
   const t = performance.now() - 1;
+  // Whatever couldn't be deleted (in use, cancelled) shows again; the panel has the details.
+  const partial = !!r && (r.state === 'cancelled' || r.errorCount > 0);
   for (const p of ps) gone.set(p.toLowerCase(), t);
+  if (partial) for (const p of ps) gone.delete(p.toLowerCase());
+  setGoneV((v) => v + 1);
   diskChanged(...ps, ...ps.map(parentOf));
   schedule(true);
+  if (partial) return;
   toast({
     kind: 'success',
     text: permanent ? `Deleted ${what}` : `Moved ${what} to the Recycle Bin`,
     detail: permanent ? undefined : 'Space is freed when the Recycle Bin is emptied.',
-    action: permanent ? undefined : { label: 'Undo', run: () => { undo().then(() => schedule(true)); } },
+    action: permanent ? undefined : { label: 'Undo', run: () => { (r ? undoJob(r.id) : undo()).then(() => schedule(true)); } },
   });
 }
 

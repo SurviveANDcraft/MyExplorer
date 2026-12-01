@@ -138,6 +138,7 @@ fn main() {
             preview::video_info,
             preview::office_pdf,
             transfer::transfer_start,
+            transfer::delete_start,
             transfer::transfer_resolve,
             transfer::transfer_control,
             transfer::transfer_reorder,
