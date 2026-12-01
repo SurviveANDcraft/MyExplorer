@@ -1,4 +1,4 @@
-import { onCleanup, onMount, Show } from 'solid-js';
+import { lazy, onCleanup, onMount, Show } from 'solid-js';
 import { handleGlobalKey, runCommand } from './commands/registry';
 import { IS_TAURI, listen } from './ipc/invoke';
 import { samePath } from './lib/fs';
@@ -23,6 +23,8 @@ import { updateDialogOpen } from './state/updater';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TitleBar } from './components/TitleBar';
+import { editorPath } from './components/tools/video';
+const VideoEditor = lazy(() => import('./components/tools/video/VideoEditor'));
 
 export default function App() {
   onMount(() => {
@@ -80,6 +82,7 @@ export default function App() {
       <Show when={picker()}><Picker /></Show>
       <Show when={settingsOpen()}><SettingsDialog /></Show>
       <Show when={updateDialogOpen()}><UpdateDialog /></Show>
+      <Show when={editorPath() !== null}><VideoEditor /></Show>
       <ContextMenu />
       <Tooltip />
       <DragGhost />

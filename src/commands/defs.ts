@@ -9,6 +9,9 @@ import { focusSearch, quickLook, setSearchContent, setSearchEverywhere, setPalet
 import { openContextMenuForFocus } from '../components/menus';
 import * as A from './actions';
 import { Command, register } from './registry';
+import { isEditableVideo, openVideoEditor } from '../components/tools/video';
+import { isCloud } from '../lib/fs';
+import { pathAt, selectedIndices } from '../state/tabs';
 
 const hasSel = () => selCount(activeTab()) > 0;
 const inDir = () => !!currentDir() && !activeTab().search();
@@ -104,6 +107,7 @@ export function registerCommands() {
     // App
     { id: 'app.settings', label: 'Settings', category: 'App', keys: ['Ctrl+,'], icon: 'settings', inInput: true, run: () => setSettingsOpen(true) },
     { id: 'app.focusView', label: 'Focus file list', category: 'App', keys: [], hidden: true, run: () => viewApi.focus() },
+    { id: 'tools.videoEditor', label: 'Video editor: trim, crop, annotate and export a video', category: 'Tools', icon: 'video', run: () => openVideoEditor(selectedVideo() ?? undefined) },
   ];
   if (IS_TAURI) C.push({ id: 'app.quit', label: 'Close window', category: 'App', keys: ['Alt+F4'], inInput: true, run: async () => (await import('@tauri-apps/api/window')).getCurrentWindow().close() });
   register(C);
@@ -116,4 +120,14 @@ function zoom(d: number) {
   if (v.view !== 'grid') { if (d > 0) updateView(t, { view: 'grid' }); return; }
   const i = Math.max(0, Math.min(3, GRID.indexOf(v.grid) + d));
   updateView(t, { grid: GRID[i] });
+}
+
+/** The selected item, if it's exactly one video on this PC (never a cloud placeholder). */
+function selectedVideo(): string | null {
+  const t = activeTab();
+  const idx = selectedIndices(t);
+  if (idx.length !== 1) return null;
+  const m = t.model();
+  const p = pathAt(m, idx[0]);
+  return !isDir(m.flags[idx[0]]) && !isCloud(m.flags[idx[0]]) && isEditableVideo(p) ? p : null;
 }

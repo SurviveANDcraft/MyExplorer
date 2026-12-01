@@ -4,6 +4,7 @@ use std::process::Command;
 fn main() {
     build_mx();
     fetch_mpv();
+    fetch_ffmpeg();
     tauri_build::build()
 }
 
@@ -54,6 +55,22 @@ fn fetch_mpv() {
     assert!(
         matches!(status, Ok(s) if s.success()) && dll.is_file(),
         "libmpv-2.dll is missing: run `node scripts/fetch-mpv.mjs`"
+    );
+}
+
+/// The video editor exports through the pinned LGPL FFmpeg at bin/ffmpeg.exe (bundled next to the exe).
+fn fetch_ffmpeg() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let exe = manifest.join("bin").join("ffmpeg.exe");
+    println!("cargo:rerun-if-changed=bin/ffmpeg.exe");
+    println!("cargo:rerun-if-changed=../scripts/fetch-ffmpeg.mjs");
+    if exe.is_file() {
+        return;
+    }
+    let status = Command::new("node").arg(manifest.join("..").join("scripts").join("fetch-ffmpeg.mjs")).status();
+    assert!(
+        matches!(status, Ok(s) if s.success()) && exe.is_file(),
+        "ffmpeg.exe is missing: run `node scripts/fetch-ffmpeg.mjs`"
     );
 }
 

@@ -1,0 +1,141 @@
+//! Video editor tool: quick trims, cuts, crop, resize, rotate and annotations, exported to a
+//! new file next to the original (the source is never modified).
+//!
+//! - `player`: playback for editing (libmpv under the webview, see there).
+//! - `thumbs`: timeline filmstrip (headless libmpv, disk-cached).
+//! - `export`: lossless cut or re-encode through the bundled FFmpeg.
+
+mod export;
+mod mpvapi;
+mod player;
+mod thumbs;
+
+use serde::Serialize;
+
+use crate::error::{AppError, AppResult};
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| AppError::io(e.to_string()))?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub id: u32,
+    pub gen: u64,
+}
+
+#[tauri::command]
+pub async fn vedit_open(path: String) -> AppResult<Opened> {
+    let o = player::open(path).await?;
+    // Warm the encoder probe and tidy the thumbnail cache while the user looks at the video.
+    std::thread::spawn(|| {
+        let _ = export::engine();
+        thumbs::trim_cache();
+    });
+    Ok(Opened { id: o.id, gen: o.gen })
+}
+
+/// Physical px relative to the window's client area. The surface sits under the webview.
+#[tauri::command]
+pub fn vedit_place(id: u32, x: i32, y: i32, w: i32, h: i32, visible: bool) -> AppResult<()> {
+    player::place(id, x, y, w, h, visible)
+}
+
+#[tauri::command]
+pub fn vedit_control(id: u32, cmd: String, value: Option<f64>) -> AppResult<()> {
+    player::control(id, &cmd, value)
+}
+
+#[tauri::command]
+pub fn vedit_set(id: u32, name: String, value: String) -> AppResult<()> {
+    player::set_prop(id, &name, &value)
+}
+
+/// Removed ranges [a, b) (source seconds) that playback jumps over, and where it stops.
+#[tauri::command]
+pub fn vedit_skips(id: u32, gaps: Vec<[f64; 2]>, end: f64) -> AppResult<()> {
+    player::set_skips(id, gaps.into_iter().map(|[a, b]| (a, b)).collect(), end)
+}
+
+#[tauri::command]
+pub fn vedit_close(id: u32) {
+    player::close(id)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn vedit_thumbs(req: u64, path: String, count: usize, height: u32, dur: f64, first: usize, last: usize) -> AppResult<()> {
+    thumbs::request(req, path, count, height, dur, first, last)
+}
+
+#[tauri::command]
+pub fn vedit_thumbs_cancel(req: u64) {
+    thumbs::cancel(req)
+}
+
+#[tauri::command]
+pub async fn vedit_engine() -> AppResult<export::Engine> {
+    blocking(|| Ok(export::engine())).await
+}
+
+#[tauri::command]
+pub async fn vedit_keyframes(path: String, times: Vec<f64>) -> AppResult<Vec<f64>> {
+    blocking(move || export::keyframes(&path, &times)).await
+}
+
+/// Where an export would be saved (the name may still change if it gets taken meanwhile).
+#[tauri::command]
+pub fn vedit_output_name(path: String, lossless: bool) -> String {
+    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = if lossless && !ext.is_empty() { ext } else { "mp4".into() };
+    export::output_name(&path, &ext).to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub async fn vedit_export(spec: export::Spec) -> AppResult<String> {
+    blocking(move || export::export(spec)).await
+}
+
+#[tauri::command]
+pub fn vedit_cancel(job: u64) {
+    export::cancel(job)
+}
+
+/// Windows' own Open dialog, filtered to videos, modal to the main window.
+#[tauri::command]
+pub async fn vedit_pick() -> AppResult<Option<String>> {
+    crate::sta::run_dedicated(pick).await?
+}
+
+fn pick() -> AppResult<Option<String>> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH};
+    use windows_core::PCWSTR;
+    const CANCELLED: u32 = 0x8007_04C7;
+    let (vn, vs) = (crate::util::wide("Videos"), crate::util::wide("*.mp4;*.mov;*.m4v;*.mkv;*.webm;*.avi;*.wmv;*.mts;*.m2ts;*.ts;*.3gp;*.mpg;*.mpeg;*.flv;*.ogv;*.mxf"));
+    let (an, asp) = (crate::util::wide("All files"), crate::util::wide("*.*"));
+    let title = crate::util::wide("Choose a video to edit");
+    // SAFETY: COM is initialized on this dedicated STA thread; every string outlives the dialog.
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let filters = [
+            COMDLG_FILTERSPEC { pszName: PCWSTR(vn.as_ptr()), pszSpec: PCWSTR(vs.as_ptr()) },
+            COMDLG_FILTERSPEC { pszName: PCWSTR(an.as_ptr()), pszSpec: PCWSTR(asp.as_ptr()) },
+        ];
+        dlg.SetFileTypes(&filters)?;
+        dlg.SetTitle(PCWSTR(title.as_ptr()))?;
+        let opts = dlg.GetOptions()?;
+        dlg.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+        if let Err(e) = dlg.Show(crate::util::main_hwnd()) {
+            if e.code().0 as u32 == CANCELLED {
+                return Ok(None);
+            }
+            return Err(e.into());
+        }
+        let item = dlg.GetResult()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        Ok(Some(crate::util::take_pwstr(p)))
+    }
+}

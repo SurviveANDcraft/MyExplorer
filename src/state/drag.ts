@@ -101,6 +101,7 @@ export async function initExternalDrop() {
   try {
     await getCurrentWebview().onDragDropEvent((ev) => {
       const p = ev.payload;
+      if (dropOverride?.(p.type, p.type === 'leave' ? [] : 'paths' in p ? p.paths : [])) return;
       if (p.type === 'leave') { highlight(null); setDrag(null); return; }
       const dpr = window.devicePixelRatio || 1;
       const x = p.position.x / dpr, y = p.position.y / dpr;
@@ -122,3 +123,7 @@ export async function initExternalDrop() {
     });
   } catch (e) { toastError(e, 'File drop is unavailable'); }
 }
+
+/** A full-window tool (e.g. the video editor) can take over external drops; return true to consume. */
+let dropOverride: ((type: 'enter' | 'over' | 'drop' | 'leave', paths: string[]) => boolean) | null = null;
+export const setDropOverride = (f: typeof dropOverride) => { dropOverride = f; };
