@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::{
     SHOpenWithDialog, SHParseDisplayName, ShellExecuteExW, DROPFILES, FILEOPERATION_FLAGS, FOFX_RECYCLEONDELETE,
     FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, HDROP,
     OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-    SHOP_FILEPATH, SIGDN_FILESYSPATH,
+    SHOP_FILEPATH, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE, SW_SHOWNORMAL, WINDOW_EX_STYLE, WINDOW_STYLE};
 use windows_core::{implement, Ref, HRESULT, PCWSTR};
@@ -34,6 +34,14 @@ struct SinkOut {
     /// (source, resulting path) for copy/move/rename; (folder, new item) for new.
     pairs: Vec<(String, String)>,
     deleted: usize,
+    /// Deletes: (original path, the item's parsing name in the Recycle Bin), for undo.
+    recycled: Vec<(String, String)>,
+    /// Deletes that failed: (path, HRESULT).
+    failed: Vec<(String, i32)>,
+    /// When the shell finished preparing and began on the first item.
+    first_item: Option<std::time::Instant>,
+    /// A delete job: cancel / pause before each item, progress after each.
+    job: Option<Arc<crate::transfer::Job>>,
 }
 
 #[implement(IFileOperationProgressSink)]
@@ -110,17 +118,39 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn PreDeleteItem(&self, _f: u32, _i: Ref<IShellItem>) -> windows_core::Result<()> {
+        let job = {
+            let mut o = self.out.lock();
+            o.first_item.get_or_insert_with(std::time::Instant::now);
+            o.job.clone()
+        };
+        if job.is_some_and(|j| !j.wait_if_paused()) {
+            // HRESULT_FROM_WIN32(ERROR_CANCELLED): the shell stops before this item.
+            return Err(HRESULT(0x8007_04C7u32 as i32).into());
+        }
         Ok(())
     }
     fn PostDeleteItem(
         &self,
         _f: u32,
-        _i: Ref<IShellItem>,
+        i: Ref<IShellItem>,
         hr: HRESULT,
-        _newly: Ref<IShellItem>,
+        newly: Ref<IShellItem>,
     ) -> windows_core::Result<()> {
+        let mut o = self.out.lock();
         if hr.is_ok() {
-            self.out.lock().deleted += 1;
+            o.deleted += 1;
+            if let Some(j) = &o.job {
+                j.done_files.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                crate::transfer::bump();
+            }
+            if let (Some(orig), Some(n)) = (item_path(i), newly.as_ref()) {
+                // SAFETY: valid shell item; returned string freed by take_pwstr.
+                if let Ok(p) = unsafe { n.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) } {
+                    o.recycled.push((orig, take_pwstr(p)));
+                }
+            }
+        } else if let Some(p) = item_path(i) {
+            o.failed.push((p, hr.0));
         }
         Ok(())
     }
@@ -177,6 +207,10 @@ fn shell_item(path: &str) -> AppResult<IShellItem> {
 
 /// Must run on an STA thread.
 fn perform(items: &[OpItem], flags: FILEOPERATION_FLAGS) -> AppResult<OpOutcome> {
+    perform_with(items, flags, None)
+}
+
+fn perform_with(items: &[OpItem], flags: FILEOPERATION_FLAGS, job: Option<Arc<crate::transfer::Job>>) -> AppResult<OpOutcome> {
     // SAFETY: COM calls on an initialized STA thread; all strings outlive the calls.
     unsafe {
         let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
@@ -184,7 +218,7 @@ fn perform(items: &[OpItem], flags: FILEOPERATION_FLAGS) -> AppResult<OpOutcome>
         if let Some(h) = main_hwnd() {
             let _ = fo.SetOwnerWindow(h);
         }
-        let out = Arc::new(Mutex::new(SinkOut::default()));
+        let out = Arc::new(Mutex::new(SinkOut { job, ..Default::default() }));
         let sink: IFileOperationProgressSink = Sink { out: out.clone() }.into();
         let cookie = fo.Advise(&sink)?;
         let none = None::<&IFileOperationProgressSink>;
@@ -304,6 +338,8 @@ enum UndoOp {
     Copy { srcs: Vec<String>, dest_dir: String, created: Vec<String> },
     /// Image editor save: undo recycles the saved copy, or restores the replaced original.
     ImageEdit { path: String, replace_token: Option<u64> },
+    /// Moved to the Recycle Bin: (original path, its identity in the Recycle Bin).
+    Recycle { items: Vec<(String, String)> },
 }
 
 impl UndoOp {
@@ -319,6 +355,7 @@ impl UndoOp {
             UndoOp::Move { pairs } => many(pairs.len(), "Move", pairs.first().map(|p| p.0.as_str()).unwrap_or("")),
             UndoOp::Copy { srcs, .. } => many(srcs.len(), "Copy", srcs.first().map(|p| p.as_str()).unwrap_or("")),
             UndoOp::ImageEdit { path, .. } => format!("Edit '{}'", file_name(path)),
+            UndoOp::Recycle { items } => many(items.len(), "Delete", items.first().map(|p| p.0.as_str()).unwrap_or("")),
         }
     }
 }
@@ -411,6 +448,14 @@ async fn run_inverse(op: &UndoOp) -> AppResult<UndoOp> {
             }
             op.clone()
         }
+        UndoOp::Recycle { items } => {
+            let items = items.clone();
+            let n = sta::run_dedicated(move || restore_recycled_blocking(&items)).await??;
+            if n == 0 {
+                return Err(AppError::not_found("The items are no longer in the Recycle Bin"));
+            }
+            op.clone()
+        }
     })
 }
 
@@ -450,7 +495,17 @@ async fn run_forward(op: &UndoOp) -> AppResult<UndoOp> {
         UndoOp::ImageEdit { .. } => {
             return Err(AppError::unsupported("Picture edits can't be redone. The edited picture is in the Recycle Bin."));
         }
+        UndoOp::Recycle { items } => {
+            let paths: Vec<String> = items.iter().map(|p| p.0.clone()).filter(|p| exists(p)).collect();
+            let r = sta::run_dedicated(move || shell_delete_blocking(&paths, DELETE_RECYCLE, None)).await??;
+            UndoOp::Recycle { items: r.recycled }
+        }
     })
+}
+
+/// A finished Recycle Bin job. Returns the undo entry id.
+pub(crate) fn push_recycle_undo(items: Vec<(String, String)>) -> u64 {
+    push_undo(UndoOp::Recycle { items })
 }
 
 /// Record an image editor save on the app's undo stack.
@@ -562,6 +617,188 @@ pub async fn delete(paths: Vec<String>, permanent: bool) -> AppResult<()> {
         return Err(AppError::cancelled());
     }
     Ok(())
+}
+
+/// The same question Windows asks before a permanent delete (modal to the main window).
+pub(crate) async fn confirm_permanent_delete(paths: &[String]) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO};
+    let (title, text) = match paths {
+        [one] => {
+            let dir = crate::fs::attributes(one).is_some_and(|a| a & FA_DIRECTORY != 0);
+            let what = if dir { "folder" } else { "file" };
+            (
+                if dir { "Delete Folder".to_string() } else { "Delete File".to_string() },
+                format!("Are you sure you want to permanently delete this {what}?\n\n{}", file_name(one)),
+            )
+        }
+        many => ("Delete Multiple Items".to_string(), format!("Are you sure you want to permanently delete these {} items?", many.len())),
+    };
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        let (t, x) = (wide(&title), wide(&text));
+        // SAFETY: null-terminated strings that outlive the modal call.
+        unsafe { MessageBoxW(Some(hwnd_or_null()), PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) }
+    })
+    .await;
+    matches!(r, Ok(v) if v == IDYES)
+}
+
+/// Permanent delete the user has already confirmed in the app (protected locations: the shell
+/// still asks for administrator permission).
+pub(crate) async fn delete_confirmed(paths: Vec<String>) -> AppResult<()> {
+    let items: Vec<OpItem> = paths.iter().map(|p| OpItem::Delete { src: norm_path(p) }).collect();
+    let r = perform_async(items, FILEOPERATION_FLAGS(FOF_NOCONFIRMATION.0)).await?;
+    if r.aborted && r.out.deleted == 0 {
+        return Err(AppError::cancelled());
+    }
+    Ok(())
+}
+
+/// What a shell delete did, item by item.
+#[cfg_attr(not(test), allow(dead_code))] // counts and timing: benchmarks
+pub(crate) struct ShellDeleted {
+    pub deleted: usize,
+    pub recycled: Vec<(String, String)>,
+    pub failed: Vec<(String, AppError)>,
+    pub first_item: Option<std::time::Instant>,
+}
+
+/// Shell delete with explicit flags, on the calling (STA) thread.
+pub(crate) fn shell_delete_blocking(
+    paths: &[String],
+    flags: u32,
+    job: Option<Arc<crate::transfer::Job>>,
+) -> AppResult<ShellDeleted> {
+    let items: Vec<OpItem> = paths.iter().map(|p| OpItem::Delete { src: p.clone() }).collect();
+    let r = perform_with(&items, FILEOPERATION_FLAGS(flags), job)?;
+    Ok(ShellDeleted {
+        deleted: r.out.deleted,
+        recycled: r.out.recycled,
+        failed: r.out.failed.into_iter().map(|(p, hr)| (p.clone(), AppError::from_hresult(hr, String::new(), ""))).collect(),
+        first_item: r.out.first_item,
+    })
+}
+
+pub(crate) const DELETE_RECYCLE: u32 = FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0;
+
+/// The Recycle Bin's own items for these recycled entries (matched by their file in the bin),
+/// so the bin keeps its bookkeeping when they are restored or removed. Index into `items`.
+fn bin_items(items: &[(String, String)]) -> AppResult<Vec<(usize, IShellItem)>> {
+    use windows::Win32::UI::Shell::{IEnumShellItems, BHID_EnumItems};
+    let want: std::collections::HashMap<String, usize> =
+        items.iter().enumerate().map(|(i, (_, bin))| (bin.to_lowercase(), i)).collect();
+    let bin = shell_item("::{645FF040-5081-101B-9F08-00AA002F954E}")?;
+    let mut out = Vec::new();
+    // SAFETY: COM calls on an STA thread; items returned by Next are owned by us.
+    unsafe {
+        let en: IEnumShellItems = bin.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
+        loop {
+            let mut one: [Option<IShellItem>; 1] = [None];
+            let mut got = 0u32;
+            if en.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let Some(it) = one[0].take() else { break };
+            if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
+                if let Some(&i) = want.get(&take_pwstr(p).to_lowercase()) {
+                    out.push((i, it));
+                    if out.len() == want.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Run one of the Recycle Bin's own verbs ("undelete" = its Restore) on these items: exactly what
+/// Explorer does, so the bin handles its own bookkeeping.
+/// Must run on an STA thread. Returns how many items it was run on.
+fn bin_verb(items: &[(String, String)], verb: &'static [u8]) -> AppResult<usize> {
+    use windows::Win32::UI::Shell::{IContextMenu, IShellFolder, SHBindToParent, SHGetIDListFromObject, CMF_NORMAL, CMINVOKECOMMANDINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu};
+    let found = bin_items(items)?;
+    if found.is_empty() {
+        return Ok(0);
+    }
+    // SAFETY: COM calls on an STA thread; every pidl is freed once below, after its last use.
+    unsafe {
+        let mut abs: Vec<*mut ITEMIDLIST> = Vec::with_capacity(found.len());
+        for (_, it) in &found {
+            if let Ok(p) = SHGetIDListFromObject(it) {
+                abs.push(p);
+            }
+        }
+        let run = || -> AppResult<()> {
+            let first = *abs.first().ok_or_else(|| AppError::not_found("Not in the Recycle Bin"))?;
+            let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+            let folder: IShellFolder = SHBindToParent(first, Some(&mut child))?;
+            let mut kids: Vec<*const ITEMIDLIST> = Vec::with_capacity(abs.len());
+            for &p in &abs {
+                let mut c: *mut ITEMIDLIST = std::ptr::null_mut();
+                let _: IShellFolder = SHBindToParent(p, Some(&mut c))?;
+                kids.push(c as *const _);
+            }
+            let owner = hwnd_or_null();
+            let cm: IContextMenu = folder.GetUIObjectOf(owner, &kids, None)?;
+            let menu = CreatePopupMenu()?;
+            let _ = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
+            let info = CMINVOKECOMMANDINFO {
+                cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32,
+                hwnd: owner,
+                lpVerb: windows_core::PCSTR(verb.as_ptr()),
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            let r = cm.InvokeCommand(&info);
+            let _ = DestroyMenu(menu);
+            r.map_err(AppError::from)
+        };
+        let r = run();
+        let n = abs.len();
+        for p in abs {
+            ILFree(Some(p as *const _));
+        }
+        r.map(|_| n)
+    }
+}
+
+/// Put recycled items back where they were, through the Recycle Bin's own Restore.
+/// Must run on an STA thread. Returns how many came back.
+pub(crate) fn restore_recycled_blocking(items: &[(String, String)]) -> AppResult<usize> {
+    bin_verb(items, b"undelete\0")?;
+    Ok(items.iter().filter(|(orig, _)| !orig.is_empty() && exists(orig)).count())
+}
+
+/// Remove specific items from the Recycle Bin for good (benchmarks and tests clean up after themselves).
+#[cfg(test)]
+pub(crate) fn purge_recycled_blocking(items: &[(String, String)]) -> AppResult<usize> {
+    use windows::Win32::UI::Shell::{FOF_NOERRORUI, FOF_SILENT};
+    let found = bin_items(items)?;
+    // SAFETY: COM calls on an initialized STA thread.
+    unsafe {
+        let fo: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        fo.SetOperationFlags(FILEOPERATION_FLAGS(FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0))?;
+        for (_, it) in &found {
+            fo.DeleteItem(it, None::<&IFileOperationProgressSink>)?;
+        }
+        fo.PerformOperations()?;
+    }
+    Ok(found.len())
+}
+
+/// Is this Recycle Bin record ($I file next to the $R item) still there? (Listing works where
+/// opening the file does not.)
+#[cfg(test)]
+pub(crate) fn bin_lists(items: &[(String, String)]) -> usize {
+    bin_items(items).map(|v| v.len()).unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn bin_record_exists(bin_path: &str) -> bool {
+    let name = file_name(bin_path);
+    let Some(rest) = name.strip_prefix("$R") else { return false };
+    crate::transfer::delete::entry_info(&join(parent_of(bin_path).unwrap_or(""), &format!("$I{rest}"))).is_some()
 }
 
 pub async fn transfer(paths: Vec<String>, dest_dir: &str, mode: &str) -> AppResult<TransferResult> {

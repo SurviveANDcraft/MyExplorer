@@ -5,7 +5,7 @@ import type { ConflictAnswer, TransferConflict, TransferJob, TransferMode } from
 import { baseName, samePath } from '../lib/fs';
 import { invalidateSizes } from './dirsize';
 import { displayName, refreshDrives } from './system';
-import { activeTab, currentDir, expectSelection, refresh, Tab, tabs } from './tabs';
+import { activeTab, currentDir, expectSelection, markDeleting, refresh, Tab, tabs } from './tabs';
 import { toast, toastError } from './ui';
 
 const plural = (n: number, w = 'item') => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
@@ -68,6 +68,7 @@ function onUpdate(list: TransferJob[]) {
 function finished(j: TransferJob) {
   const t = owners.get(j.id);
   owners.delete(j.id);
+  if (j.mode === 'delete' || j.mode === 'recycle') { deleteFinished(j, t); return; }
   if (j.origin === 'user' && t && !t.search() && samePath(currentDir(t), j.destDir) && j.destPaths.length) expectSelection(t, j.destPaths.map(baseName));
   refreshAfter([...j.dirs, j.destDir]);
   if (j.origin !== 'user') { dismiss(j.id); return; }
@@ -170,6 +171,81 @@ export async function undoJob(id: number) {
     toast({ kind: 'info', text: `Undone: ${r.description}` });
     refreshAfter(tabs().map((t) => currentDir(t)));
   }
+}
+
+// ── Deletes (same queue and panel) ───────────────────────────────────────────
+interface DeleteWatch { paths: string[]; quiet: boolean; done: (j: TransferJob | null) => void }
+const deleteWatch = new Map<number, DeleteWatch>();
+
+const deletedText = (permanent: boolean, what: string) => (permanent ? `Permanently deleted ${what}` : `Moved ${what} to the Recycle Bin`);
+
+function deleteFinished(j: TransferJob, t: Tab | undefined) {
+  const w = deleteWatch.get(j.id);
+  deleteWatch.delete(j.id);
+  if (w) markDeleting(w.paths, false);
+  if (t && t.pendingFocusIndex >= 0 && (j.errorCount || j.state === 'cancelled')) t.pendingFocusIndex = -1;
+  refreshAfter([...j.dirs, ...(w?.paths ?? [])]);
+  w?.done(j);
+  if (j.origin !== 'user') { dismiss(j.id); return; }
+  const clean = j.state === 'done' && !j.errorCount;
+  if (clean && !shown().has(j.id)) {
+    if (!w?.quiet) {
+      toast({
+        kind: 'success',
+        text: deletedText(j.mode === 'delete', j.count === 1 ? `"${j.name}"` : plural(j.count)),
+        action: j.canUndo ? { label: 'Undo', run: () => undoJob(j.id) } : undefined,
+      });
+    }
+    hide(j.id);
+    return;
+  }
+  reveal(j.id);
+  if (clean || (j.state === 'cancelled' && !j.errorCount)) linger(j.id);
+}
+
+/**
+ * Every delete in the app goes through here. The items leave the view at once; the work runs
+ * as a job (shown in the panel when it takes more than a moment). Resolves when it has finished
+ * with the job (null when Windows' own delete handled it), or 'cancelled' when the permanent
+ * delete wasn't confirmed. `quiet`: the caller shows its own toast.
+ */
+export async function startDelete(paths: string[], permanent: boolean, t: Tab | null = activeTab(), quiet = false): Promise<TransferJob | null | 'cancelled'> {
+  if (!paths.length) return null;
+  if (!IS_TAURI) {
+    await invoke('delete', { paths, permanent });
+    if (t) refresh(t);
+    return null;
+  }
+  hookTransfers();
+  let res;
+  try { res = await invoke('delete_start', { paths, permanent }); }
+  catch (e) {
+    if ((e as { code?: string }).code === 'cancelled') return 'cancelled';
+    throw e;
+  }
+  if (!res.job) {
+    // Windows' own delete ran (and finished) instead of a job.
+    refreshAfter([...paths, ...paths.map((p) => p.slice(0, Math.max(3, p.lastIndexOf('\\'))))]);
+    if (!quiet) toast({ kind: 'success', text: deletedText(permanent, paths.length === 1 ? `"${baseName(paths[0])}"` : plural(paths.length)) });
+    return null;
+  }
+  const job = res.job;
+  const prev = lastState.get(job.id);
+  if (prev === 'done' || prev === 'cancelled') return jobs().find((x) => x.id === job.id) ?? job; // already finished and reported
+  if (t) owners.set(job.id, t);
+  lastState.set(job.id, job.state);
+  markDeleting(paths, true);
+  for (const tab of tabs()) {
+    const d = currentDir(tab);
+    if (tab.search() || (d && paths.some((p) => samePath(p.slice(0, Math.max(3, p.lastIndexOf('\\'))), d)))) refresh(tab);
+  }
+  const done = new Promise<TransferJob | null>((resolve) => deleteWatch.set(job.id, { paths, quiet, done: resolve }));
+  setJobs((l) => (l.some((x) => x.id === job.id) ? l : [...l, job]));
+  // It may already have finished before we were listening.
+  const now = jobs().find((x) => x.id === job.id) ?? job;
+  if (now.state === 'done' || now.state === 'cancelled') { lastState.set(job.id, now.state); finished(now); }
+  else revealIfSlow(job.id);
+  return done;
 }
 
 /** Browser preview (no Rust core): the old one-shot command. */

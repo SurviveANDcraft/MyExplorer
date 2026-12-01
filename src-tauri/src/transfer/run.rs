@@ -262,7 +262,7 @@ fn prune_empty(dir: &[u16], depth: u32) {
     }
 }
 
-fn index_hint(job: &Job, srcs: &[String]) {
+pub(super) fn index_hint(job: &Job, srcs: &[String]) {
     let (mut files, mut bytes) = (0u64, 0u64);
     for s in srcs {
         match crate::fs::attr_data(s) {

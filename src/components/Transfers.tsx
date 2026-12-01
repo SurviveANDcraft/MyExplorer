@@ -28,11 +28,42 @@ function fmtEta(ms: number | null) {
 const active = (j: TransferJob) => j.state === 'running' || j.state === 'paused' || j.state === 'queued' || j.state === 'conflicts';
 const frac = (j: TransferJob) => {
   if (j.state === 'done') return 1;
+  if (j.mode === 'delete' || j.mode === 'recycle') return j.totalFiles > 0 ? Math.min(1, j.doneFiles / j.totalFiles) : 0;
   if (j.totalBytes > 0) return Math.min(1, j.doneBytes / j.totalBytes);
   return j.totalFiles > 0 ? Math.min(1, j.doneFiles / j.totalFiles) : 0;
 };
 const subject = (j: TransferJob) => (j.count === 1 ? `"${j.name}"` : items(j.count));
+const isDelete = (j: TransferJob) => j.mode === 'delete' || j.mode === 'recycle';
+function deleteTitle(j: TransferJob) {
+  const bin = j.mode === 'recycle';
+  switch (j.state) {
+    case 'done':
+      if (j.errorCount) return `Finished ${bin ? 'moving' : 'deleting'} ${subject(j)}${bin ? ' to the Recycle Bin' : ''}`;
+      return bin ? `Moved ${subject(j)} to the Recycle Bin` : `Deleted ${subject(j)}`;
+    case 'cancelled': return `Cancelled ${bin ? 'moving' : 'deleting'} ${subject(j)}${bin ? ' to the Recycle Bin' : ''}`;
+    default: return bin ? `Moving ${subject(j)} to the Recycle Bin` : `Deleting ${subject(j)}`;
+  }
+}
+function deleteDetail(j: TransferJob) {
+  switch (j.state) {
+    case 'queued': return 'Waiting';
+    case 'paused': return `Paused · ${items(j.doneFiles)} of ${items(j.totalFiles)}`;
+    case 'running': {
+      if (j.counting && !j.totalFiles) return 'Counting…';
+      const of = `${n(j.doneFiles)} of ${items(j.totalFiles)}${j.counting ? '+' : ''}`;
+      const speed = j.filesPerSec >= 1 ? ` · ${n(Math.round(j.filesPerSec))} items/s` : '';
+      const eta = fmtEta(j.etaMs);
+      return `${of}${speed}${eta ? ` · ${eta}` : ''}`;
+    }
+    case 'done':
+      if (j.errorCount) return `${items(j.errorCount)} couldn't be deleted`;
+      return j.mode === 'recycle' ? 'Restore from the Recycle Bin, or Undo' :`${items(j.doneFiles)}${j.doneBytes ? ` · ${fmtSize(j.doneBytes)} freed` : ''}`;
+    case 'cancelled': return `${items(j.doneFiles)} deleted before cancelling; the rest is still there`;
+    default: return '';
+  }
+}
 function title(j: TransferJob) {
+  if (isDelete(j)) return deleteTitle(j);
   const mv = j.mode === 'move';
   if (j.origin === 'undo') return `Undoing ${mv ? 'move' : 'copy'} of ${subject(j)}`;
   if (j.origin === 'redo') return `Redoing ${mv ? 'move' : 'copy'} of ${subject(j)}`;
@@ -47,6 +78,7 @@ function title(j: TransferJob) {
   }
 }
 function detail(j: TransferJob) {
+  if (isDelete(j)) return deleteDetail(j);
   switch (j.state) {
     case 'queued': return 'Waiting for the drive to be free';
     case 'conflicts': return `${items(j.conflictCount)} already exist — waiting for your choice`;
@@ -93,15 +125,17 @@ function JobCard(p: { id: number }) {
         <div class="tr-job" classList={{ finished: job().state === 'done' || job().state === 'cancelled' }}>
           <div class="tr-row">
             <span class="tr-icon" classList={{ ok: tone() === 'ok', warn: tone() === 'warn' }}>
-              <Show when={tone() === 'ok'} fallback={<Show when={tone() === 'warn'} fallback={<Icon name={job().mode === 'move' ? 'folderMove' : 'folderCopy'} size={16} />}><Icon name="alert" size={16} /></Show>}>
+              <Show when={tone() === 'ok'} fallback={<Show when={tone() === 'warn'} fallback={<Icon name={isDelete(job()) ? 'trash' : job().mode === 'move' ? 'folderMove' : 'folderCopy'} size={16} />}><Icon name="alert" size={16} /></Show>}>
                 <Icon name="check" size={16} />
               </Show>
             </span>
             <div class="tr-main">
               <div class="tr-title" title={title(job())}>{title(job())}</div>
-              <div class="tr-path" title={`${job().srcDir} → ${job().destDir}`}>
-                <span>{displayName(job().srcDir) || job().srcDir}</span><Icon name="forward" size={11} /><span>{displayName(job().destDir) || job().destDir}</span>
-              </div>
+              <Show when={!isDelete(job())} fallback={<div class="tr-path" title={job().srcDir}><span>{displayName(job().srcDir) || job().srcDir}</span></div>}>
+                <div class="tr-path" title={`${job().srcDir} → ${job().destDir}`}>
+                  <span>{displayName(job().srcDir) || job().srcDir}</span><Icon name="forward" size={11} /><span>{displayName(job().destDir) || job().destDir}</span>
+                </div>
+              </Show>
             </div>
             <div class="tr-actions">
               <Show when={job().state === 'queued' && q().length > 1}>

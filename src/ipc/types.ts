@@ -149,6 +149,8 @@ export interface RecycleBin { size: number; items: number }
 
 // ── Transfers (MyExplorer's copy/move engine; live: `transfer:update`) ───────
 export type TransferMode = 'copy' | 'move';
+/** Jobs in the transfers panel: copy/move, permanent delete (engine) or Recycle Bin (Windows). */
+export type JobMode = TransferMode | 'delete' | 'recycle';
 export type TransferState = 'conflicts' | 'queued' | 'running' | 'paused' | 'done' | 'cancelled';
 export type ConflictAnswer = 'replace' | 'skip' | 'keep';
 export interface TransferError { path: string; dest: string; code: ErrorCode; message: string }
@@ -159,7 +161,7 @@ export interface TransferConflict {
   same: boolean;
 }
 export interface TransferJob {
-  id: number; mode: TransferMode; origin: 'user' | 'undo' | 'redo'; state: TransferState;
+  id: number; mode: JobMode; origin: 'user' | 'undo' | 'redo'; state: TransferState;
   /** First item's name; count = top-level items. */
   name: string; count: number;
   srcDir: string; destDir: string;
@@ -168,7 +170,7 @@ export interface TransferJob {
   totalFiles: number; totalBytes: number; doneFiles: number; doneBytes: number;
   /** Totals still growing (counting while copying). */
   counting: boolean;
-  bytesPerSec: number; etaMs: number | null;
+  bytesPerSec: number; filesPerSec: number; etaMs: number | null;
   current: string;
   errors: TransferError[]; errorCount: number; conflictCount: number;
   /** Stopped early (e.g. "D:\ is full"); Retry resumes. */
@@ -180,6 +182,8 @@ export interface TransferJob {
   runMs: number; endedAt: number;
 }
 export interface TransferStart { job: TransferJob | null; conflicts: TransferConflict[] }
+/** job null: Windows' own delete handled it (drive roots, system, cloud, network) and has finished. */
+export interface DeleteStart { job: TransferJob | null }
 // ── Search from anywhere ─────────────────────────────────────────────────────
 /** hotkey: chord as recorded in the UI ("Ctrl+Alt+Space"). startup needs tray. */
 export interface AnywhereConfig { enabled: boolean; hotkey: string; tray: boolean; startup: boolean }
@@ -330,6 +334,8 @@ export interface Commands {
   transfer_retry(a: { id: number }): void;
   transfer_dismiss(a: { id: number }): void;
   transfer_list(): TransferJob[];
+  /** Recycle Bin (Windows, as a job) or permanent (confirmation, then the engine). Rejects with 'cancelled' when not confirmed. */
+  delete_start(a: { paths: string[]; permanent: boolean }): DeleteStart;
   transfer_conflicts(a: { id: number }): TransferConflict[];
   /** Undo this job if it is still the latest change. */
   transfer_undo(a: { id: number }): UndoResult | null;

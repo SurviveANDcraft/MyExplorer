@@ -321,7 +321,37 @@ function jumpAfterSort(t: Tab, focus: number) {
   queueMicrotask(() => (target >= 0 ? v.center(target) : v.toTop()));
 }
 
+/** Items being deleted (lowercase paths): kept out of listings while their job runs, so a
+ *  refresh mid-delete never brings them back. Failed items reappear when the job ends. */
+const deleting = new Set<string>();
+export function markDeleting(paths: string[], on: boolean) {
+  for (const p of paths) { if (on) deleting.add(p.toLowerCase()); else deleting.delete(p.toLowerCase()); }
+}
+function withoutDeleting(m: Model): Model {
+  if (!deleting.size || !m.count) return m;
+  let gone: (i: number) => boolean;
+  if (m.paths) {
+    const ps = m.paths;
+    // The item or any folder above it.
+    gone = (i) => {
+      for (let p: string | null = ps[i]; p; p = parentOf(p)) if (deleting.has(p.toLowerCase())) return true;
+      return false;
+    };
+  } else {
+    const dir = (m.dir ?? '').toLowerCase();
+    const names = new Set([...deleting].filter((p) => samePath(parentOf(p), dir)).map((p) => baseName(p).toLowerCase()));
+    if (!names.size) return m;
+    gone = (i) => names.has(m.names[i].toLowerCase());
+  }
+  const keep: number[] = [];
+  for (let i = 0; i < m.count; i++) if (!gone(i)) keep.push(i);
+  if (keep.length === m.count) return m;
+  const pick = <T,>(a: T[]) => keep.map((i) => a[i]);
+  return { ...m, count: keep.length, names: pick(m.names), sizes: pick(m.sizes), modified: pick(m.modified), flags: pick(m.flags), paths: m.paths ? pick(m.paths) : null };
+}
+
 function applyModel(t: Tab, m: Model, mode: 'nav' | 'refresh', dir: 'fwd' | 'back' | 'none') {
+  m = withoutDeleting(m);
   const jump = sortJump.has(t);
   sortJump.delete(t);
   const old = t.model();
@@ -463,10 +493,10 @@ function applyHits(t: Tab) {
       s.key === 'size' ? a.size - b.size : s.key === 'modified' ? a.modified - b.modified :
       s.key === 'type' ? coll.compare(extOf(a.name), extOf(b.name)) || coll.compare(a.name, b.name) : coll.compare(a.name, b.name)));
   }
-  const m: Model = {
+  const m: Model = withoutDeleting({
     dir: null, count: hits.length, names: hits.map((h) => h.name), sizes: hits.map((h) => h.size),
     modified: hits.map((h) => h.modified), flags: hits.map((h) => h.flags), paths: hits.map((h) => h.path),
-  };
+  });
   ensureTypeNames(m.names, m.flags);
   t.sel.clear();
   t.setModel(m);

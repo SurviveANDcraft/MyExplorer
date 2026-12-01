@@ -8,7 +8,7 @@ import {
   panes, setSplit, splitPartner, splitShowing, Tab, tabs,
 } from '../state/tabs';
 import { attempt, setPicker, toast, toastError, updateToast } from '../state/ui';
-import { startTransfer } from '../state/transfers';
+import { startDelete, startTransfer } from '../state/transfers';
 
 const plural = (n: number, w = 'item') => `${n} ${w}${n === 1 ? '' : 's'}`;
 /** Disk contents changed under these folders: sizes and free space must follow. */
@@ -100,16 +100,10 @@ export async function deleteSelection(permanent: boolean) {
   if (!idx.length) return;
   const paths = idx.map((i) => pathAt(t.model(), i));
   t.pendingFocusIndex = idx[0];
+  // The items leave the view at once; the delete runs as a job (toast or transfers panel).
   try {
-    await invoke('delete', { paths, permanent });
-  } catch (e) { t.pendingFocusIndex = -1; toastError(e, `Couldn't delete ${plural(paths.length)}`); diskChanged(...paths); return; }
-  diskChanged(...paths, ...paths.map(parentOf));
-  toast({
-    kind: 'success',
-    text: permanent ? `Permanently deleted ${plural(paths.length)}` : `Moved ${plural(paths.length)} to the Recycle Bin`,
-    action: permanent ? undefined : { label: 'Undo', run: undo },
-  });
-  refresh(t);
+    if ((await startDelete(paths, permanent, t)) === 'cancelled') t.pendingFocusIndex = -1;
+  } catch (e) { t.pendingFocusIndex = -1; toastError(e, `Couldn't delete ${plural(paths.length)}`); diskChanged(...paths); refresh(t); }
 }
 
 export async function clipboardWrite(cut: boolean) {
