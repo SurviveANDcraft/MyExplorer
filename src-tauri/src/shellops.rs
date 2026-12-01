@@ -324,17 +324,40 @@ impl UndoOp {
 struct History {
     undo: Vec<UndoOp>,
     redo: Vec<UndoOp>,
+    /// Identity of each `undo` entry (same order), so a specific change can be undone safely.
+    ids: Vec<u64>,
+    seq: u64,
 }
 
 static HISTORY: LazyLock<Mutex<History>> = LazyLock::new(|| Mutex::new(History::default()));
 
-fn push_undo(op: UndoOp) {
+fn push_undo(op: UndoOp) -> u64 {
     let mut h = HISTORY.lock();
+    h.seq += 1;
+    let id = h.seq;
     h.undo.push(op);
+    h.ids.push(id);
     if h.undo.len() > 100 {
         h.undo.remove(0);
+        h.ids.remove(0);
     }
     h.redo.clear();
+    id
+}
+
+/// A finished transfer job: (src, dst) of everything it created. Returns the undo entry id.
+pub(crate) fn push_transfer_undo(is_move: bool, pairs: Vec<(String, String)>, dest_dir: &str) -> u64 {
+    if is_move {
+        push_undo(UndoOp::Move { pairs })
+    } else {
+        let (srcs, created) = pairs.into_iter().unzip();
+        push_undo(UndoOp::Copy { srcs, dest_dir: dest_dir.to_string(), created })
+    }
+}
+
+/// Is entry `id` the next thing Ctrl+Z would undo?
+pub(crate) fn undo_is_top(id: u64) -> bool {
+    HISTORY.lock().ids.last() == Some(&id)
 }
 
 fn fs_rename(from: &str, to: &str) -> std::io::Result<()> {
@@ -364,18 +387,10 @@ async fn run_inverse(op: &UndoOp) -> AppResult<UndoOp> {
             op.clone()
         }
         UndoOp::Move { pairs } => {
-            let items = pairs
-                .iter()
-                .filter_map(|(src, dst)| {
-                    Some(OpItem::Move {
-                        src: dst.clone(),
-                        dest_dir: parent_of(src)?.to_string(),
-                        name: Some(file_name(src).to_string()),
-                    })
-                })
-                .collect();
-            perform_async(items, TRANSFER).await?;
-            op.clone()
+            // Back through MyExplorer's engine: instant on one drive, queued and visible otherwise.
+            let back: Vec<(String, String)> = pairs.iter().map(|(s, d)| (d.clone(), s.clone())).collect();
+            let done = crate::transfer::run_pairs(crate::transfer::Mode::Move, crate::transfer::Origin::Undo, back).await?;
+            UndoOp::Move { pairs: done.into_iter().map(|(d, s)| (s, d)).collect() }
         }
         UndoOp::Copy { created, .. } => {
             let items = created.iter().map(|p| OpItem::Delete { src: p.clone() }).collect();
@@ -404,36 +419,30 @@ async fn run_forward(op: &UndoOp) -> AppResult<UndoOp> {
             op.clone()
         }
         UndoOp::Move { pairs } => {
-            let items = pairs
-                .iter()
-                .filter_map(|(src, dst)| {
-                    Some(OpItem::Move {
-                        src: src.clone(),
-                        dest_dir: parent_of(dst)?.to_string(),
-                        name: Some(file_name(dst).to_string()),
-                    })
-                })
-                .collect();
-            perform_async(items, TRANSFER).await?;
-            op.clone()
+            let done = crate::transfer::run_pairs(crate::transfer::Mode::Move, crate::transfer::Origin::Redo, pairs.clone()).await?;
+            UndoOp::Move { pairs: done }
         }
-        UndoOp::Copy { srcs, dest_dir, .. } => {
-            let items = srcs
+        UndoOp::Copy { srcs, dest_dir, created } => {
+            // Same items to the same places (created[i] is where srcs[i] went).
+            let pairs: Vec<(String, String)> = srcs
                 .iter()
-                .map(|s| OpItem::Copy { src: s.clone(), dest_dir: dest_dir.clone(), name: None })
+                .zip(created.iter().map(Some).chain(std::iter::repeat(None)))
+                .map(|(s, c)| (s.clone(), c.cloned().unwrap_or_else(|| join(dest_dir, file_name(s)))))
                 .collect();
-            let r = perform_async(items, TRANSFER).await?;
-            UndoOp::Copy {
-                srcs: srcs.clone(),
-                dest_dir: dest_dir.clone(),
-                created: r.out.pairs.into_iter().map(|p| p.1).collect(),
-            }
+            let done = crate::transfer::run_pairs(crate::transfer::Mode::Copy, crate::transfer::Origin::Redo, pairs).await?;
+            let (srcs, created) = done.into_iter().unzip();
+            UndoOp::Copy { srcs, dest_dir: dest_dir.clone(), created }
         }
     })
 }
 
 pub async fn undo() -> AppResult<Option<UndoResult>> {
-    let Some(op) = HISTORY.lock().undo.pop() else { return Ok(None) };
+    let op = {
+        let mut h = HISTORY.lock();
+        h.ids.pop();
+        h.undo.pop()
+    };
+    let Some(op) = op else { return Ok(None) };
     let description = op.describe();
     let done = run_inverse(&op).await?;
     HISTORY.lock().redo.push(done);
@@ -444,7 +453,11 @@ pub async fn redo() -> AppResult<Option<UndoResult>> {
     let Some(op) = HISTORY.lock().redo.pop() else { return Ok(None) };
     let description = op.describe();
     let done = run_forward(&op).await?;
-    HISTORY.lock().undo.push(done);
+    let mut h = HISTORY.lock();
+    h.seq += 1;
+    let id = h.seq;
+    h.undo.push(done);
+    h.ids.push(id);
     Ok(Some(UndoResult { description }))
 }
 

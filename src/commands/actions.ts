@@ -2,12 +2,13 @@ import { invoke, listen } from '../ipc/invoke';
 import { baseName, extOf, isDir, isInside, parentOf, samePath } from '../lib/fs';
 import { setSettings, settings } from '../state/settings';
 import { invalidateSizes } from '../state/dirsize';
-import { displayName, refreshDrives, refreshFrecent, setCutSet } from '../state/system';
+import { refreshDrives, refreshFrecent, setCutSet } from '../state/system';
 import {
   activeTab, closeSplit, currentDir, expectSelection, navigate, newTab, openDir, pathAt, previousTab, refresh, selectedIndices, selectedPaths,
   panes, setSplit, splitPartner, splitShowing, Tab, tabs,
 } from '../state/tabs';
 import { attempt, setPicker, toast, toastError, updateToast } from '../state/ui';
+import { startTransfer } from '../state/transfers';
 
 const plural = (n: number, w = 'item') => `${n} ${w}${n === 1 ? '' : 's'}`;
 /** Disk contents changed under these folders: sizes and free space must follow. */
@@ -141,12 +142,8 @@ export async function transferTo(paths: string[], destDir: string, mode: 'copy' 
   if (!paths.length) return;
   if (paths.some((p) => samePath(p, destDir) || isInside(destDir, p))) { toast({ kind: 'error', text: "Can't move a folder into itself" }); return; }
   if (mode === 'move' && paths.every((p) => samePath(parentOf(p), destDir))) return;
-  let res;
-  try { res = await invoke('transfer', { paths, destDir, mode }); }
-  catch (e) { toastError(e, `Couldn't ${mode} ${plural(paths.length)}`); return; }
-  if (samePath(currentDir(t), destDir) && res.destPaths.length) expectSelection(t, res.destPaths.map(baseName));
-  refreshDirs(destDir, ...paths.map(parentOf));
-  toast({ kind: 'success', text: `${mode === 'move' ? 'Moved' : 'Copied'} ${plural(paths.length)} to ${displayName(destDir)}`, action: { label: 'Undo', run: undo } });
+  // MyExplorer's own engine and queue (progress, conflicts and results in the transfers panel).
+  await startTransfer(paths, destDir, mode, t);
 }
 
 export async function undo() {

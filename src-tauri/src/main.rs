@@ -18,6 +18,7 @@ mod preview;
 mod shellmenu;
 mod shellops;
 mod sta;
+mod transfer;
 mod types;
 mod util;
 mod watch;
@@ -126,6 +127,15 @@ fn main() {
             preview::video_close,
             preview::video_info,
             preview::office_pdf,
+            transfer::transfer_start,
+            transfer::transfer_resolve,
+            transfer::transfer_control,
+            transfer::transfer_reorder,
+            transfer::transfer_retry,
+            transfer::transfer_dismiss,
+            transfer::transfer_list,
+            transfer::transfer_conflicts,
+            transfer::transfer_undo,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());
