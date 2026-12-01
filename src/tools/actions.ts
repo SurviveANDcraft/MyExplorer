@@ -12,6 +12,7 @@ export const toolCommandId = (tool: ToolDef) => tool.command ?? `tool.${tool.id}
 export function openTool(id: string, opts: { path?: string; tab?: Tab; newTab?: boolean } = {}) {
   const tool = toolById(id);
   if (!tool) return;
+  if (tool.open) { tool.open(opts.path); return; }
   const loc = tool.loc(opts.path);
   if (opts.newTab) newTab(loc, { after: opts.tab ?? activeTab() });
   else navigate(opts.tab ?? activeTab(), loc);

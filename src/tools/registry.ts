@@ -9,6 +9,7 @@ import type { Component } from 'solid-js';
 import type { IconName } from '../lib/icons';
 import { extOf } from '../lib/fs';
 import type { Loc, Tab } from '../state/tabs';
+import { openVideoEditor } from '../components/tools/video';
 
 export interface ToolPageProps { tab: Tab; path: string | null }
 
@@ -32,6 +33,8 @@ export interface ToolDef {
   fileKeys?: string[];
   /** Existing command that opens it (otherwise `tool.<id>` is registered). */
   command?: string;
+  /** Full-window tools (the video editor): opens over the app instead of in a tab. */
+  open?: (path?: string) => void;
 }
 
 /** Generic location for a tool page. */
@@ -58,6 +61,12 @@ export const TOOLS: ToolDef[] = [
     loc: toolLoc('image'), isAt: atTool('image'),
     page: () => import('../components/tools/image/ImageEditor'),
     accepts: IMAGE_EDIT_EXTS, fileVerb: 'Edit image', fileKeys: ['Ctrl+Shift+E'],
+  },
+  {
+    id: 'video', label: 'Video editor', icon: 'video',
+    description: 'Trim, crop, annotate and export a video',
+    loc: () => ({ kind: 'home' }), isAt: () => false, command: 'tools.videoEditor',
+    open: openVideoEditor,
   },
 ];
 
