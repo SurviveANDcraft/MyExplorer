@@ -235,9 +235,19 @@ fn ensure(app: &AppHandle) -> AppResult<()> {
 
 /// Place the overlay over the stage (client-area physical px) and show or hide it.
 pub async fn place(app: AppHandle, player: u32, x: i32, y: i32, w: i32, h: i32, show: bool) -> AppResult<()> {
+    // Only over a live player: a placement that arrives after the editor (or its page) is gone
+    // must not bring the layer back.
+    let show = show && super::player::exists(player);
     if show {
         let a = app.clone();
         tauri::async_runtime::spawn_blocking(move || ensure(&a)).await.map_err(|e| AppError::io(e.to_string()))??;
+        if !super::player::exists(player) {
+            // Closed while the window was being built.
+            if !super::player::any() {
+                release();
+            }
+            return Ok(());
+        }
     }
     {
         let mut s = ST.lock();
@@ -300,21 +310,41 @@ pub fn activate() {
     });
 }
 
-/// The editor closed: hand the annotations back to mpv and destroy the window.
-pub fn close(app: &AppHandle) {
-    let player = {
+/// No editor any more (closed, or its page is gone): hide the layer now and forget the editor's
+/// placement and holes. Safe from any thread, including inside window and webview callbacks.
+///
+/// The window itself stays (hidden, no video in it) and is reused by the next editor: destroying
+/// a WebView2 window while other webview messages are queued re-enters the runtime's event loop
+/// ("RefCell already mutably borrowed" panic seen in testing). It goes with the app.
+pub fn release() {
+    let (hwnd, player) = {
         let mut s = ST.lock();
-        let p = s.player.take();
         s.want = false;
         s.shown = false;
-        s.hwnd = 0;
         s.holes.clear();
-        p
+        (s.hwnd, s.player.take())
     };
+    STALE_SEQ.fetch_add(1, Ordering::Relaxed);
+    if hwnd != 0 {
+        let h = HWND(hwnd as *mut _);
+        // SAFETY: hiding our own window (posted when called off its thread) and dropping its holes.
+        unsafe {
+            let _ = ShowWindowAsync(h, SW_HIDE);
+        }
+        on_main(move || {
+            // SAFETY: our own window, on its thread.
+            unsafe {
+                let _ = SetWindowRgn(HWND(hwnd as *mut _), None, false);
+            }
+        });
+    }
     if let Some(id) = player {
-        super::player::set_suppress(id, false);
+        // Off this thread: mpv calls never run on the UI thread.
+        std::thread::spawn(move || super::player::set_suppress(id, false));
     }
-    if let Some(w) = app.get_webview_window(LABEL) {
-        let _ = w.destroy();
-    }
+}
+
+/// The editor closed (the `vedit_ovl_close` command): same as `release`.
+pub fn close(_app: &AppHandle) {
+    release();
 }

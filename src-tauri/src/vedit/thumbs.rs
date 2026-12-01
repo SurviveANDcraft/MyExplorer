@@ -125,6 +125,11 @@ pub fn cancel(req: u64) {
     let _ = CURRENT.compare_exchange(req, 0, Ordering::SeqCst, Ordering::SeqCst);
 }
 
+/// Stop every filmstrip worker (each ends its decoder at its next step).
+pub fn cancel_all() {
+    CURRENT.store(0, Ordering::SeqCst);
+}
+
 fn worker(req: u64, path: &str, count: usize, height: u32, dur: f64, queue: &Mutex<VecDeque<(usize, PathBuf)>>) {
     let live = || CURRENT.load(Ordering::SeqCst) == req;
     let vf = format!("scale=w=-2:h={height}:flags=bilinear");

@@ -128,18 +128,15 @@ pub fn place(hwnd: isize, x: i32, y: i32, w: i32, h: i32, visible: bool) {
     }
 }
 
+/// Hide now: synchronously on the UI thread (the video is gone before the next paint), posted
+/// from any other thread (never waits on the UI thread).
 pub fn hide(hwnd: isize) {
-    // SAFETY: hiding our own window asynchronously.
+    let h = HWND(hwnd as *mut _);
+    // SAFETY: thread queries and hiding our own window.
     unsafe {
-        let _ = SetWindowPos(
-            HWND(hwnd as *mut _),
-            None,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-        );
+        let ours = GetWindowThreadProcessId(h, None) == windows::Win32::System::Threading::GetCurrentThreadId();
+        let flags = SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+        let _ = SetWindowPos(h, None, 0, 0, 0, 0, if ours { flags } else { flags | SWP_ASYNCWINDOWPOS });
     }
 }
 

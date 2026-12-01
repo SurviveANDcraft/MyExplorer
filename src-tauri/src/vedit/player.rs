@@ -451,14 +451,45 @@ pub fn goto(id: u32, clip: usize, t: f64, exact: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// Hide the video at once, stop playback (and sound), then tear the core and its window down on
+/// the player's own thread. Never waits on mpv.
 pub fn close(id: u32) {
-    let Some(p) = PLAYERS.lock().remove(&id) else { return };
+    let (p, last) = {
+        let mut all = PLAYERS.lock();
+        let Some(p) = all.remove(&id) else { return };
+        (p, all.is_empty())
+    };
+    shut(&p);
+    if last {
+        // The editor closed: the editing layer disappears with the video, whatever the page does.
+        super::ovl::release();
+    }
+}
+
+fn shut(p: &EdPlayer) {
+    let id = p.state.lock().id;
     super::fx::detach(id);
     surface::hide(p.hwnd);
     p.closed.store(true, Ordering::Relaxed);
     p.mpv.cmd_async(&["stop"]);
     p.mpv.wakeup();
     p.gen.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Close every player (the page that owned them is gone).
+pub fn close_all() {
+    let all: Vec<Arc<EdPlayer>> = PLAYERS.lock().drain().map(|(_, p)| p).collect();
+    for p in all {
+        shut(&p);
+    }
+}
+
+pub fn exists(id: u32) -> bool {
+    PLAYERS.lock().contains_key(&id)
+}
+
+pub fn any() -> bool {
+    !PLAYERS.lock().is_empty()
 }
 
 impl EdPlayer {

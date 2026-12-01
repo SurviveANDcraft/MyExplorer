@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -61,6 +61,8 @@ struct Api {
     get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
     observe_property: unsafe extern "C" fn(Handle, u64, *const c_char, i32) -> i32,
     wait_event: unsafe extern "C" fn(Handle, f64) -> *mut Event,
+    wakeup: unsafe extern "C" fn(Handle),
+    terminate_destroy: unsafe extern "C" fn(Handle),
     free: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(i32) -> *const c_char,
 }
@@ -76,6 +78,8 @@ fn dll_path() -> Option<std::path::PathBuf> {
     cands.into_iter().find(|p| p.is_file())
 }
 
+// Each symbol's type is the field it's assigned to.
+#[allow(clippy::missing_transmute_annotations)]
 fn load() -> Option<Api> {
     let path = dll_path()?;
     let w = wide(&path.to_string_lossy());
@@ -101,6 +105,8 @@ fn load() -> Option<Api> {
             get_property_string: f!("mpv_get_property_string"),
             observe_property: f!("mpv_observe_property"),
             wait_event: f!("mpv_wait_event"),
+            wakeup: f!("mpv_wakeup"),
+            terminate_destroy: f!("mpv_terminate_destroy"),
             free: f!("mpv_free"),
             error_string: f!("mpv_error_string"),
         })
@@ -149,6 +155,10 @@ pub struct Player {
     gen: AtomicU64,
     state: Mutex<VideoState>,
     last_emit: Mutex<Instant>,
+    /// Being destroyed: the event thread ends the core and its window.
+    dead: AtomicBool,
+    /// The core is destroyed: calls racing it do nothing (held for the duration of each call).
+    gone: parking_lot::RwLock<bool>,
 }
 
 impl Player {
@@ -156,8 +166,20 @@ impl Player {
         self.mpv as Handle
     }
 
+    fn live(&self) -> Option<parking_lot::RwLockReadGuard<'_, bool>> {
+        let g = self.gone.read();
+        (!*g).then_some(g)
+    }
+
+    fn wakeup(&self) {
+        let (Ok(api), Some(_live)) = (api(), self.live()) else { return };
+        // SAFETY: live handle (guarded above).
+        unsafe { (api.wakeup)(self.h()) };
+    }
+
     fn cmd(&self, args: &[&str]) -> AppResult<()> {
         let api = api()?;
+        let Some(_live) = self.live() else { return Err(AppError::not_found("Player closed")) };
         let cs: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
@@ -174,6 +196,7 @@ impl Player {
     /// Fire-and-forget (seeks while scrubbing must never block the IPC thread).
     fn cmd_async(&self, args: &[&str]) {
         let Ok(api) = api() else { return };
+        let Some(_live) = self.live() else { return };
         let cs: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = cs.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
@@ -183,6 +206,7 @@ impl Player {
 
     fn set(&self, name: &str, value: &str) {
         let Ok(api) = api() else { return };
+        let Some(_live) = self.live() else { return };
         let (n, v) = (cstr(name), cstr(value));
         // SAFETY: valid C strings for the duration of the call.
         unsafe { (api.set_property_string)(self.h(), n.as_ptr(), v.as_ptr()) };
@@ -190,6 +214,7 @@ impl Player {
 
     fn get(&self, name: &str) -> Option<String> {
         let api = api().ok()?;
+        let _live = self.live()?;
         let n = cstr(name);
         // SAFETY: returned string is owned by us and released with mpv_free.
         unsafe {
@@ -279,6 +304,8 @@ async fn create() -> AppResult<Arc<Player>> {
         gen: AtomicU64::new(0),
         state: Mutex::new(VideoState { id, volume: 100.0, ..Default::default() }),
         last_emit: Mutex::new(Instant::now()),
+        dead: AtomicBool::new(false),
+        gone: parking_lot::RwLock::new(false),
     });
     for (i, (name, fmt)) in [
         ("time-pos", FMT_DOUBLE),
@@ -311,7 +338,10 @@ async fn create() -> AppResult<Arc<Player>> {
 fn event_loop(p: Arc<Player>) {
     let Ok(api) = api() else { return };
     loop {
-        // SAFETY: the handle lives for the whole process (players are pooled, never destroyed).
+        if p.dead.load(Ordering::SeqCst) {
+            break;
+        }
+        // SAFETY: the handle lives until this thread destroys it below.
         let ev = unsafe { &*(api.wait_event)(p.h(), -1.0) };
         match ev.event_id {
             EV_SHUTDOWN => break,
@@ -374,6 +404,12 @@ fn event_loop(p: Arc<Player>) {
             _ => {}
         }
     }
+    // Wait for calls in progress elsewhere; later ones see `gone` and do nothing.
+    *p.gone.write() = true;
+    // SAFETY: nothing else can use the handle any more.
+    unsafe { (api.terminate_destroy)(p.h()) };
+    // The core is gone, so nothing renders into the window any more.
+    surface::destroy(p.hwnd);
 }
 
 #[derive(Serialize)]
@@ -388,12 +424,19 @@ pub async fn open(path: String, volume: f64, muted: bool, paused: bool) -> AppRe
     if crate::fs::attributes(&path).is_some_and(is_cloud_attrs) {
         return Err(AppError::unsupported("Online-only file"));
     }
+    let epoch = crate::media::epoch();
     let pooled = IDLE.lock().pop();
     let p = match pooled {
         Some(p) => p,
         None => create().await?,
     };
     PLAYERS.lock().insert(p.id, p.clone());
+    // The page that asked is gone (reloaded or parked meanwhile): don't leave a player behind.
+    if crate::media::epoch() != epoch {
+        PLAYERS.lock().remove(&p.id);
+        destroy(&p);
+        return Err(AppError::cancelled());
+    }
     let gen = p.gen.fetch_add(1, Ordering::Relaxed) + 1;
     {
         let mut s = p.state.lock();
@@ -446,6 +489,25 @@ pub fn close(id: u32) {
     p.gen.fetch_add(1, Ordering::Relaxed);
     // Players are never destroyed: at most a couple exist (pane + Quick Look) and reuse is instant.
     IDLE.lock().push(p);
+}
+
+/// Hide, silence and tear down a player that is in no map any more (never waits on mpv).
+fn destroy(p: &Player) {
+    surface::hide(p.hwnd);
+    p.gen.fetch_add(1, Ordering::Relaxed);
+    p.dead.store(true, Ordering::SeqCst);
+    p.cmd_async(&["stop"]);
+    p.wakeup();
+}
+
+/// Destroy every player, in use or pooled: the page that showed them is gone, and a parked app
+/// keeps no decoder or video surface.
+pub fn release_all() {
+    let mut all: Vec<Arc<Player>> = PLAYERS.lock().drain().map(|(_, p)| p).collect();
+    all.append(&mut IDLE.lock());
+    for p in all {
+        destroy(&p);
+    }
 }
 
 /// Codec/stream details for the info line.

@@ -31,9 +31,24 @@ pub struct Opened {
     pub gen: u64,
 }
 
+/// Everything the editor holds: players and their video windows, the editing layer, filmstrip
+/// decoders and FFmpeg jobs (see `media::release_all`).
+pub fn release_all() {
+    player::close_all();
+    ovl::release();
+    thumbs::cancel_all();
+    export::cancel_all();
+}
+
 #[tauri::command]
 pub async fn vedit_open(path: String) -> AppResult<Opened> {
+    let epoch = crate::media::epoch();
     let o = player::open(path).await?;
+    // The page that asked is gone (reloaded or parked meanwhile): don't leave a player behind.
+    if crate::media::epoch() != epoch {
+        player::close(o.id);
+        return Err(AppError::cancelled());
+    }
     if let Err(e) = fx::attach(o.id) {
         eprintln!("[vedit] effects unavailable: {}", e.message);
     }

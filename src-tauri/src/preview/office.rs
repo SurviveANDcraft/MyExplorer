@@ -122,6 +122,10 @@ impl Worker {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Couldn't start the Office converter: {e}"))?;
+        // Ends with the app, however the app ends.
+        if let Some(job) = crate::media::HELPERS.as_ref() {
+            job.adopt(&child);
+        }
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let (tx, lines) = unbounded();
