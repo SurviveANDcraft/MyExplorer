@@ -1,6 +1,6 @@
 // Shared bits of the preview's media players (video through mpv, audio through <audio>):
 // remembered volume, glyphs, time format, and the opt-in waveform (toggle + peaks loading).
-import { Accessor, createEffect, createSignal, on, onCleanup } from 'solid-js';
+import { Accessor, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js';
 import { invoke } from '../../ipc/invoke';
 import type { AppError, AudioPeaks } from '../../ipc/types';
 import { setSettings, settings } from '../../state/settings';
@@ -56,8 +56,11 @@ export type PeaksState = 'idle' | 'loading' | 'none' | AudioPeaks;
  */
 export function usePeaks(path: Accessor<string | null>, dur: Accessor<number>): Accessor<PeaksState> {
   const [state, setState] = createSignal<PeaksState>('idle');
-  const ps = () => (dur() > 0 ? perSecondFor(dur()) : 0);
-  createEffect(on([path, ps], ([p, perSecond]) => {
+  // Memos: the callers derive these from player state that updates several times a second;
+  // the request must restart only when the file or the resolution really changes.
+  const file = createMemo(path);
+  const ps = createMemo(() => (dur() > 0 ? perSecondFor(dur()) : 0));
+  createEffect(on([file, ps], ([p, perSecond]) => {
     if (!p || !perSecond) { if (state() !== 'none') setState('idle'); return; }
     if (state() === 'none') return;
     let pending = true;

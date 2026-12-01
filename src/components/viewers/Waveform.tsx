@@ -1,7 +1,7 @@
 // Waveform seek bar: one calm, mirrored shape (stereo combined), the played part in the accent
 // colour, a playhead, hover time, click and drag to seek. The shape is rendered once per size /
 // theme into two offscreen canvases; each frame only composites them, so playback costs nothing.
-import { Accessor, createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
+import { Accessor, createEffect, createMemo, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import type { AudioPeaks } from '../../ipc/types';
 import { darkMode, settings } from '../../state/settings';
 import { fmtTime } from './media';
@@ -20,7 +20,8 @@ export function Waveform(p: {
   const [size, setSize] = createSignal({ w: 0, h: 0, dpr: 1 });
   const [hover, setHover] = createSignal<number | null>(null);
   const [drag, setDrag] = createSignal<number | null>(null);
-  const D = () => p.dur() || p.peaks.duration;
+  // A memo: the player reports state several times a second, the duration itself rarely changes.
+  const D = createMemo(() => p.dur() || p.peaks.duration);
   const long = () => D() >= 3600;
 
   onMount(() => {
@@ -86,7 +87,7 @@ export function Waveform(p: {
     draw();
   };
   // Re-render the shape on size, data or theme changes only.
-  createEffect(on([size, () => p.peaks, () => p.dur(), darkMode, () => settings.accent], () => requestAnimationFrame(render)));
+  createEffect(on([size, createMemo(() => p.peaks), D, darkMode, () => settings.accent], () => requestAnimationFrame(render)));
 
   // Smooth playhead between position reports (mpv / <audio> report a few times a second).
   let basePos = 0, baseAt = 0;
