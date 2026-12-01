@@ -23,6 +23,7 @@ mod sta;
 mod transfer;
 mod types;
 mod util;
+mod vedit;
 mod watch;
 
 use tauri::Manager;
@@ -154,6 +155,24 @@ fn main() {
             commands::image_save,
             commands::image_undo_replace,
             commands::image_pick,
+            vedit::vedit_open,
+            vedit::vedit_place,
+            vedit::vedit_control,
+            vedit::vedit_set,
+            vedit::vedit_skips,
+            vedit::vedit_close,
+            vedit::vedit_thumbs,
+            vedit::vedit_thumbs_cancel,
+            vedit::vedit_engine,
+            vedit::vedit_keyframes,
+            vedit::vedit_output_name,
+            vedit::vedit_export,
+            vedit::vedit_cancel,
+            vedit::vedit_pick,
+            vedit::vedit_overlays,
+            vedit::vedit_osd,
+            vedit::vedit_cursor,
+            vedit::vedit_clip,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

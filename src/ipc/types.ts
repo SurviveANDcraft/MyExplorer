@@ -350,6 +350,32 @@ export interface Commands {
   image_pick(a: { start: string | null }): string | null;
   /** Undo "Replace original": the edited file goes to the Recycle Bin, the original comes back. Returns its path. */
   image_undo_replace(a: { token: number }): string;
+  // video editor (state: `vedit:state`; thumbnails: `vedit:thumb`; export: `vedit:progress`)
+  vedit_open(a: { path: string }): { id: number; gen: number };
+  /** Physical px relative to the window's client area. The surface sits under the page: leave that rect transparent. */
+  vedit_place(a: { id: number; x: number; y: number; w: number; h: number; visible: boolean }): void;
+  vedit_control(a: { id: number; cmd: VideoEditCmd; value?: number }): void;
+  vedit_set(a: { id: number; name: 'video-crop' | 'video-rotate' | 'vf' | 'background-color'; value: string }): void;
+  /** Removed ranges playback jumps over, and where it stops. Source seconds. */
+  vedit_skips(a: { id: number; gaps: [number, number][]; end: number }): void;
+  vedit_close(a: { id: number }): void;
+  /** Thumbnails first..=last of count equal slots over [0, dur]; newer requests supersede older ones. */
+  vedit_thumbs(a: { req: number; path: string; count: number; height: number; dur: number; first: number; last: number }): void;
+  vedit_thumbs_cancel(a: { req: number }): void;
+  vedit_engine(): VideoEngine;
+  /** Keyframe at or before each time (source seconds). */
+  vedit_keyframes(a: { path: string; times: number[] }): number[];
+  vedit_output_name(a: { path: string; lossless: boolean }): string;
+  /** Returns the new file's path. Rejects 'cancelled' after vedit_cancel (no file is left behind). */
+  vedit_export(a: { spec: VideoExportSpec }): string;
+  vedit_cancel(a: { job: number }): void;
+  /** Windows' open dialog for a video; null = dismissed. */
+  vedit_pick(): string | null;
+  /** Editing chrome as ASS events in video-window px ('' clears). */
+  vedit_osd(a: { id: number; ass: string; w: number; h: number }): void;
+  vedit_cursor(a: { id: number; cursor: string }): void;
+  /** Holes [x, y, w, h] (video-window px) where page popups show through the video. */
+  vedit_clip(a: { id: number; holes: [number, number, number, number][] }): void;
 }
 /** Result of `image_save`. undo: token for image_undo_replace (replace only). */
 export interface ImageSaved { path: string; undo: number | null }
@@ -370,6 +396,12 @@ export interface Events {
   'anywhere:prefs': AnywherePrefs;
   'app:park': null;                               // main window closed to the tray: save and reload hidden
   'app:unpark': LaunchReq | null;                 // open the parked main window (optionally at a request)
+  'vedit:state': VideoEditState;
+  'vedit:thumb': { req: number; i: number; path: string };
+  'vedit:thumbs-done': { req: number; ms: number };
+  'vedit:progress': { job: number; frac: number; eta: number; phase: 'encoding' | 'finishing' };
+  /** Mouse over the editor's video window, physical px relative to it. */
+  'vedit:pointer': { id: number; k: 'down' | 'up' | 'move' | 'leave' | 'wheel'; x: number; y: number; b: number; n: number; shift: boolean; ctrl: boolean; alt: boolean; d: number };
 }
 
 /** What the app was asked to open at launch. path null = Home; select = item to highlight in path. */
@@ -417,4 +449,34 @@ export type VideoCmd = 'toggle' | 'play' | 'pause' | 'scrub' | 'seek' | 'skip' |
 export interface VideoState {
   id: number; gen: number; pos: number; dur: number; paused: boolean; volume: number; muted: boolean;
   ended: boolean; loaded: boolean; buffering: boolean; width: number; height: number; fps: number; codec: string; error: string | null;
+}
+
+// ── Video editor ─────────────────────────────────────────────────────────────
+export type VideoEditCmd = 'play' | 'pause' | 'scrub' | 'seek' | 'frame' | 'speed' | 'mute' | 'volume';
+export interface VideoEditState {
+  id: number; gen: number; pos: number; dur: number; paused: boolean; ended: boolean; loaded: boolean;
+  /** Decoded frame size, before the container's rotation (rotate). */
+  width: number; height: number; rotate: number; fps: number; codec: string; audio: boolean; speed: number;
+  error: string | null;
+  /** Backend clock (ms) when pos was sampled. */
+  at: number;
+}
+export interface VideoEngine { available: boolean; encoder: string; label: string; hardware: boolean }
+export interface VideoExportSpec {
+  job: number; src: string;
+  /** Kept parts [a, b) in source seconds, sorted. */
+  segments: [number, number][];
+  lossless: boolean;
+  /** Extra clockwise rotation. */
+  rotate: number;
+  /** x, y, w, h in the rotated picture's pixels. */
+  crop: [number, number, number, number] | null;
+  width: number; height: number;
+  mute: boolean; audio: boolean; speed: number; fps: number;
+  /** Video bits per second (re-encode). */
+  bitrate: number;
+  /** PNG (base64) at output scale, placed at x/y, shown for source time [start, end). */
+  overlays: { png: string; x: number; y: number; start: number; end: number }[];
+  /** Output-pixel boxes blurred for source time [start, end). */
+  blurs: { x: number; y: number; w: number; h: number; start: number; end: number }[];
 }

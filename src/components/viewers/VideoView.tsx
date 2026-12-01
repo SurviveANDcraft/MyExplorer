@@ -2,6 +2,7 @@ import { createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { invoke, listen } from '../../ipc/invoke';
 import type { VideoCmd, VideoState } from '../../ipc/types';
 import { trackSurface } from './surface';
+import { isEditableVideo, openVideoEditor } from '../tools/video';
 
 const store = {
   get(k: string, d: number) { try { const v = localStorage.getItem(k); return v == null ? d : Number(v); } catch { return d; } },
@@ -170,6 +171,11 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
             style={{ '--v': `${muted() ? 0 : volume()}%` }} onInput={(e) => setVol(Number(e.currentTarget.value))} />
         </div>
         <Show when={p.mode === 'look' && meta()}><span class="vid-meta">{meta()}</span></Show>
+        <Show when={isEditableVideo(p.path)}>
+          <button class="vid-btn" aria-label="Edit video" data-tip="Edit video: trim, crop, annotate" onClick={() => openVideoEditor(p.path)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="4.5" r="2" /><circle cx="4" cy="11.5" r="2" /><path d="M5.7 5.6 13.5 12M5.7 10.4 13.5 4" /></svg>
+          </button>
+        </Show>
       </div>
     </div>
   );

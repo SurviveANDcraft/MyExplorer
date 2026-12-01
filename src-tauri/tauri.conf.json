@@ -49,6 +49,7 @@
     "resources": {
       "bin/mx.exe": "mx.exe",
       "bin/libmpv-2.dll": "libmpv-2.dll",
+      "bin/ffmpeg.exe": "ffmpeg.exe",
       "../LICENSE": "LICENSE.txt",
       "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
     },

@@ -6,6 +6,8 @@ import { pathAt, selectedIndices, sortBy, sortByRelevance, splitShowing, Tab, up
 import type { MenuItem } from '../state/ui';
 import { MenuSpec, openWithShell, Shell, shellTarget } from './shellMenu';
 import { toolMenuItems } from '../tools/actions';
+import { isEditableVideo, openVideoEditor } from './tools/video';
+import { isCloud } from '../lib/fs';
 
 export const newMenu = (): MenuItem[] => [
   { cmd: 'file.newFolder' },
@@ -72,6 +74,7 @@ export function itemMenu(t: Tab, shell: Shell): MenuSpec {
       ...(dirs.length ? [{ cmd: 'item.openNewTab' } as MenuItem] : []),
       ...(!allDirs && single ? [openWithItem(shell)] : []),
       ...toolMenuItems(t),
+      ...(single && !allDirs && !isCloud(m.flags[idx[0]]) && isEditableVideo(pathAt(m, idx[0]), m.sizes[idx[0]]) ? [{ label: 'Edit video', icon: 'video', run: () => openVideoEditor(pathAt(m, idx[0])) } as MenuItem] : []),
       ...(single && allDirs ? [{ cmd: 'shell.terminal' } as MenuItem] : []),
       // Search results live anywhere: jump to the folder that holds the item.
       ...(single && t.search() ? [{ cmd: 'item.openLocation' } as MenuItem] : []),
