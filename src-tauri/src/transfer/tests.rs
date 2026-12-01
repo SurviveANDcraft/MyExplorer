@@ -125,14 +125,14 @@ fn cross_volume_move_copies_then_removes_sources() {
 #[test]
 fn cancel_leaves_no_partial_file() {
     let s = Scratch::new("cancel");
-    let big = s.p("src/big.bin");
-    std::fs::create_dir_all(s.p("src")).unwrap();
+    let big = s.p("src/d/sub/big.bin");
+    std::fs::create_dir_all(s.p("src/d/sub")).unwrap();
     std::fs::create_dir_all(s.p("dst")).unwrap();
     {
         let f = std::fs::File::create(&big).unwrap();
         f.set_len(1 << 30).unwrap(); // 1 GB (sparse-free zeros are still copied block by block)
     }
-    let p = plan::plan(&[big.to_string_lossy().to_string()], &s.s("dst"), Mode::Copy).unwrap();
+    let p = plan::plan(&[s.s("src/d")], &s.s("dst"), Mode::Copy).unwrap();
     let mut strat = p.strategy.clone();
     strat.unbuffered_from = 0; // unbuffered: slow enough to cancel midway
     let j = new_job(Mode::Copy, Origin::Undo, s.s("dst"), p.tops, strat, State::Running);
@@ -148,7 +148,8 @@ fn cancel_leaves_no_partial_file() {
     assert_eq!(j.done_bytes.load(Ordering::Relaxed), at_pause, "paused means no progress");
     j.cancel.store(1, Ordering::Relaxed);
     t.join().unwrap();
-    assert!(!s.p("dst/big.bin").exists(), "partial copy removed");
+    assert!(!s.p("dst/d/sub/big.bin").exists(), "partial copy removed");
+    assert!(!s.p("dst/d").exists(), "folders it created and left empty are removed");
     assert!(j.inner.lock().errors.is_empty(), "cancel is not an error");
 }
 

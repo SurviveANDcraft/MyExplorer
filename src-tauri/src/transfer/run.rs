@@ -213,6 +213,13 @@ pub fn execute(job: &Arc<Job>) {
     g.errors = std::mem::take(&mut *run.errors.lock());
     g.retry = std::mem::take(&mut *run.retry.lock());
     g.fresh = std::mem::take(&mut *run.fresh.lock());
+    if job.cancelled() {
+        // Folders this job created that stayed empty are clutter: remove them (never non-empty ones).
+        for (_, d) in g.fresh.iter() {
+            prune_empty(&ext(d), 0);
+        }
+        g.fresh.retain(|(_, d)| crate::fs::attributes(d).is_some());
+    }
     if run.disk_full.load(Ordering::Relaxed) {
         let drive = drives::volume_root(&job.dest_dir);
         g.aborted = Some(format!("{drive} is full"));
@@ -233,6 +240,26 @@ pub fn execute(job: &Arc<Job>) {
     }
     dests.extend(shell_dests);
     g.dest_paths = dests;
+}
+
+/// Remove `dir` and its subfolders bottom-up while they are empty. Links are not followed;
+/// RemoveDirectoryW refuses non-empty folders, so files are never touched.
+fn prune_empty(dir: &[u16], depth: u32) {
+    let path = String::from_utf16_lossy(dir.strip_suffix(&[0]).unwrap_or(dir));
+    if depth > 128 || !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    if let Ok(rd) = std::fs::read_dir(&path) {
+        for e in rd.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                prune_empty(&ext(&e.path().to_string_lossy()), depth + 1);
+            }
+        }
+    }
+    // SAFETY: null-terminated path.
+    unsafe {
+        let _ = RemoveDirectoryW(PCWSTR(dir.as_ptr()));
+    }
 }
 
 fn index_hint(job: &Job, srcs: &[String]) {

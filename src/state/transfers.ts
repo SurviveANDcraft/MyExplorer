@@ -79,7 +79,8 @@ function finished(j: TransferJob) {
       text: `${moved ? 'Moved' : 'Copied'} ${j.count === 1 ? `"${j.name}"` : plural(j.count)} to ${displayName(j.destDir)}`,
       action: j.canUndo ? { label: 'Undo', run: () => undoJob(j.id) } : undefined,
     });
-    dismiss(j.id);
+    // Hidden, not dismissed: the toast's Undo still needs the job (the backend keeps the last 32).
+    hide(j.id);
     return;
   }
   reveal(j.id);

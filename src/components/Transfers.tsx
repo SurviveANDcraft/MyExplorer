@@ -37,7 +37,10 @@ function title(j: TransferJob) {
   if (j.origin === 'undo') return `Undoing ${mv ? 'move' : 'copy'} of ${subject(j)}`;
   if (j.origin === 'redo') return `Redoing ${mv ? 'move' : 'copy'} of ${subject(j)}`;
   switch (j.state) {
-    case 'done': return `${mv ? 'Moved' : 'Copied'} ${subject(j)}`;
+    case 'done':
+      if (j.aborted) return `Stopped ${mv ? 'moving' : 'copying'} ${subject(j)}`;
+      if (j.errorCount) return `Finished ${mv ? 'moving' : 'copying'} ${subject(j)}`;
+      return `${mv ? 'Moved' : 'Copied'} ${subject(j)}`;
     case 'cancelled': return `Cancelled ${mv ? 'moving' : 'copying'} ${subject(j)}`;
     case 'conflicts': return `${mv ? 'Move' : 'Copy'} ${subject(j)}`;
     default: return `${mv ? 'Moving' : 'Copying'} ${subject(j)}`;
@@ -311,7 +314,7 @@ export function Transfers() {
       }
       return `${r.length} transfers`;
     }
-    if (problems()) return `${items(problems())} need attention`;
+    if (problems()) return `${items(problems())} ${problems() === 1 ? 'needs' : 'need'} attention`;
     const j = last();
     return j ? title(j) : '';
   };
