@@ -376,3 +376,30 @@ pub async fn recycle_bin_info() -> AppResult<crate::disk::RecycleBin> {
 pub async fn empty_recycle_bin() -> AppResult<()> {
     SHELL.run(crate::disk::empty_recycle_bin).await?
 }
+
+
+// ── image editor ────────────────────────────────────────────────────────────
+
+/// Raw body = encoded image bytes; headers x-path (percent-encoded), x-ext, x-mode (see imgedit::save).
+#[tauri::command]
+pub async fn image_save(request: tauri::ipc::Request<'_>) -> AppResult<crate::imgedit::ImageSaved> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(AppError::io("Expected image bytes"));
+    };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(crate::util::percent_decode);
+    let (Some(path), Some(ext), Some(mode)) = (header("x-path"), header("x-ext"), header("x-mode")) else {
+        return Err(AppError::io("Missing save details"));
+    };
+    let bytes = bytes.clone();
+    crate::imgedit::save(path, ext, mode, bytes).await
+}
+
+#[tauri::command]
+pub async fn image_undo_replace(token: u64) -> AppResult<String> {
+    crate::imgedit::undo_replace(token).await
+}
+
+#[tauri::command]
+pub async fn image_pick(start: Option<String>) -> AppResult<Option<String>> {
+    crate::sta::run_dedicated(move || crate::imgedit::pick(start)).await?
+}

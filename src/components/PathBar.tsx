@@ -5,7 +5,7 @@ import { baseName, join, normPath, segments } from '../lib/fs';
 import { Icon } from '../lib/icons';
 import { settings } from '../state/settings';
 import { displayName, drives, driveLabel, frecentDirs, iconForPath } from '../state/system';
-import { activeTab, currentDir, navigate, openDir, tabTitle } from '../state/tabs';
+import { activeTab, currentDir, navigate, openDir, pageIcon, tabTitle } from '../state/tabs';
 import { MenuItem, menuToggledOff, openMenuAt, pathEditing, setPathEditing, toast, toastError, viewApi } from '../state/ui';
 
 const subdirCache = new Map<string, Promise<string[]>>();
@@ -115,10 +115,10 @@ export function PathBar() {
       onMouseDown={(e) => { if (!pathEditing() && (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains('crumbs'))) { e.preventDefault(); setPathEditing(true); } }}>
       <Show when={pathEditing()} fallback={
         <>
-          <span class="pathbar-icon"><Icon name={activeTab().search() ? 'search' : dir() ? iconForPath(dir()!) : activeTab().loc().kind === 'storage' ? 'storage' : 'home'} /></span>
+          <span class="pathbar-icon"><Icon name={activeTab().search() ? 'search' : dir() ? iconForPath(dir()!) : pageIcon(activeTab().loc())} /></span>
           <div class="crumbs" ref={crumbs}>
             <button class="crumb-chev" title="Locations" onClick={(e) => chevronMenu(e.currentTarget, null)}><Icon name="chevronRight" size={12} /></button>
-            <Show when={dir()} fallback={<button class="crumb" onClick={() => navigate(activeTab(), { kind: activeTab().loc().kind === 'storage' ? 'storage' : 'home' })}>{tabTitle(activeTab())}</button>}>
+            <Show when={dir()} fallback={<button class="crumb" onClick={() => navigate(activeTab(), activeTab().loc())}>{tabTitle(activeTab())}</button>}>
               <For each={segments(dir()!)}>{(s, i) => (
                 <>
                   <button class="crumb" data-drop={s.path} classList={{ last: i() === segments(dir()!).length - 1 && !activeTab().search() }} onClick={() => openDir(s.path)}

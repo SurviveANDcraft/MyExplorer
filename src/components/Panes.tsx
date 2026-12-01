@@ -8,7 +8,7 @@ import { animate } from '../lib/motion';
 import { setSettings, settings } from '../state/settings';
 import { iconForPath } from '../state/system';
 import { lift, startTabDrag, tabDropHandler } from '../state/tabdrag';
-import { activate, activeId, closeSplit, currentDir, panes, splitShowing, Tab, tabTitle } from '../state/tabs';
+import { activate, activeId, closeSplit, currentDir, pageIcon, panes, splitShowing, Tab, tabTitle } from '../state/tabs';
 import { viewOf } from '../state/ui';
 import { FileView } from './FileView';
 import { GrepView } from './GrepView';
@@ -16,6 +16,7 @@ import { Home } from './Home';
 import { Recent } from './Recent';
 import { SearchStrip } from './SearchStrip';
 import { Storage } from './Storage';
+import { ToolPage } from './tools/ToolPage';
 
 tabDropHandler.drop = dropTabOnView;
 
@@ -27,8 +28,10 @@ export function TabView(p: { tab: Tab }) {
     <Show when={page() !== 'home'} fallback={<Home />}>
       <Show when={page() !== 'storage'} fallback={<Storage />}>
         <Show when={page() !== 'recent'} fallback={<Recent />}>
-          <Show when={t.search()?.content} fallback={<FileView tab={t} />}>
-            <div class="grep-wrap"><SearchStrip tab={t} /><GrepView tab={t} /></div>
+          <Show when={page() !== 'tool'} fallback={<ToolPage tab={t} />}>
+            <Show when={t.search()?.content} fallback={<FileView tab={t} />}>
+              <div class="grep-wrap"><SearchStrip tab={t} /><GrepView tab={t} /></div>
+            </Show>
           </Show>
         </Show>
       </Show>
@@ -36,7 +39,7 @@ export function TabView(p: { tab: Tab }) {
   );
 }
 
-const tabIcon = (t: Tab) => (t.search() ? 'search' : currentDir(t) ? iconForPath(currentDir(t)!) : t.loc().kind === 'storage' ? 'storage' : t.loc().kind === 'recent' ? 'activity' : 'home');
+const tabIcon = (t: Tab) => (t.search() ? 'search' : currentDir(t) ? iconForPath(currentDir(t)!) : pageIcon(t.loc()));
 
 function PaneHeader(p: { tab: Tab; side: 'left' | 'right' }) {
   const focused = () => activeId() === p.tab.id;

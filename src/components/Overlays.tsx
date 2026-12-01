@@ -49,7 +49,7 @@ export function DragGhost() {
               <span class="ghost-name">{d().paths.length > 1 ? `${d().paths.length} items` : d().name}</span>
             </div>
           </Show>
-          <Show when={d().target}><div class="ghost-hint"><Icon name={d().copy ? 'plus' : 'forward'} size={12} />{dropLabel(d())}</div></Show>
+          <Show when={d().target || d().open}><div class="ghost-hint"><Icon name={d().open ? 'external' : d().copy ? 'plus' : 'forward'} size={12} />{dropLabel(d())}</div></Show>
         </div>
       )}
     </Show>

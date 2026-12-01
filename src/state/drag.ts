@@ -7,7 +7,11 @@ import { activate, currentDir } from './tabs';
 import { toastError } from './ui';
 
 export interface DragInfo { paths: string[]; name: string; flags: number }
-export interface DragState extends DragInfo { x: number; y: number; target: string | null; copy: boolean; external?: boolean }
+export interface DragState extends DragInfo { x: number; y: number; target: string | null; copy: boolean; external?: boolean; /** Over a [data-drop-open] element (a tool page): its label. */ open?: string }
+
+/** Elements marked data-drop-open="Label" open dropped files themselves (event `mx-open-files`, detail: paths). */
+const openTargetAt = (x: number, y: number) => (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>('[data-drop-open]') ?? null;
+const dropOpen = (el: HTMLElement, paths: string[]) => el.dispatchEvent(new CustomEvent('mx-open-files', { detail: paths }));
 export const [drag, setDrag] = createSignal<DragState | null>(null);
 
 const sameDrive = (a: string, b: string) => a.slice(0, 2).toLowerCase() === b.slice(0, 2).toLowerCase();
@@ -62,6 +66,12 @@ export function trackDrag(e: PointerEvent, info: () => DragInfo, onClick?: (ev: 
       invoke('drag_out', { paths }).catch((e) => toastError(e, "Couldn't drag these files out"));
       return;
     }
+    const opener = openTargetAt(ev.clientX, ev.clientY);
+    if (opener) {
+      highlight(opener);
+      setDrag({ ...data!, x: ev.clientX, y: ev.clientY, target: null, copy: false, open: opener.dataset.dropOpen });
+      return;
+    }
     const { el, target } = resolveTarget(ev.clientX, ev.clientY, data!.paths);
     highlight(el);
     springTab(ev.clientX, ev.clientY);
@@ -69,7 +79,9 @@ export function trackDrag(e: PointerEvent, info: () => DragInfo, onClick?: (ev: 
   };
   const up = (ev: PointerEvent) => {
     const d = drag();
+    const opener = started && d?.open ? openTargetAt(ev.clientX, ev.clientY) : null;
     cleanup();
+    if (opener && d) { dropOpen(opener, d.paths); return; }
     if (!started) { onClick?.(ev); return; }
     if (d?.target) {
       const noop = !d.copy && d.paths.every((p) => samePath(parentOf(p), d.target));
@@ -92,7 +104,7 @@ export function trackDrag(e: PointerEvent, info: () => DragInfo, onClick?: (ev: 
   window.addEventListener('keydown', key, true);
 }
 
-export const dropLabel = (d: DragState) => (d.target ? `${d.copy ? 'Copy' : 'Move'} to ${displayName(d.target)}` : '');
+export const dropLabel = (d: DragState) => d.open ? d.open : (d.target ?`${d.copy ? 'Copy' : 'Move'} to ${displayName(d.target)}` : '');
 
 /** External files dropped onto the window (Tauri native drag-drop). */
 export async function initExternalDrop() {
@@ -105,6 +117,18 @@ export async function initExternalDrop() {
       const dpr = window.devicePixelRatio || 1;
       const x = p.position.x / dpr, y = p.position.y / dpr;
       const paths = p.type === 'enter' ? p.paths : drag()?.paths ?? [];
+      const opener = openTargetAt(x, y);
+      if (opener && p.type === 'drop') {
+        highlight(null);
+        setDrag(null);
+        dropOpen(opener, p.paths.length ? p.paths : paths);
+        return;
+      }
+      if (opener) {
+        highlight(opener);
+        setDrag({ paths, name: paths[0]?.split('\\').pop() ?? '', flags: 0, x, y, target: null, copy: false, external: true, open: opener.dataset.dropOpen });
+        return;
+      }
       if (p.type === 'enter' || p.type === 'over') {
         const { el, target } = resolveTarget(x, y, paths);
         const dest = target ?? currentDir();

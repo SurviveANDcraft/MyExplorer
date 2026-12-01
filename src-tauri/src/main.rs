@@ -10,6 +10,7 @@ mod error;
 mod fs;
 mod grep;
 mod images;
+mod imgedit;
 mod index;
 mod integration;
 mod launch;
@@ -126,6 +127,9 @@ fn main() {
             preview::video_close,
             preview::video_info,
             preview::office_pdf,
+            commands::image_save,
+            commands::image_undo_replace,
+            commands::image_pick,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

@@ -269,7 +269,15 @@ export interface Commands {
   recycle_bin_info(): RecycleBin;
   /** Empties every drive's Recycle Bin (Windows asks for confirmation). */
   empty_recycle_bin(): void;
+
+  // image editor. Saving is `image_save` with a raw body (see components/tools/image/io.ts).
+  /** Native picker for one image; start = folder to open in. null = cancelled. */
+  image_pick(a: { start: string | null }): string | null;
+  /** Undo "Replace original": the edited file goes to the Recycle Bin, the original comes back. Returns its path. */
+  image_undo_replace(a: { token: number }): string;
 }
+/** Result of `image_save`. undo: token for image_undo_replace (replace only). */
+export interface ImageSaved { path: string; undo: number | null }
 
 // ── Events (backend → frontend, via Tauri `listen`) ──────────────────────────
 export interface Events {

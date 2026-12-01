@@ -7,6 +7,8 @@ import { displayName, ensureTypeNames, refreshFrecent } from './system';
 import { cancelGrep, runGrep } from './grep';
 import { noteSearch } from './searches';
 import { searchContent, toastError, viewOf, viewTarget } from './ui';
+import type { IconName } from '../lib/icons';
+import { toolAt, toolById } from '../tools/registry';
 
 export interface Model {
   dir: string | null;
@@ -17,7 +19,9 @@ export interface Model {
 export const emptyModel = (dir: string | null = null): Model => ({ dir, count: 0, names: [], sizes: [], modified: [], flags: [], paths: null });
 export const pathAt = (m: Model, i: number) => (m.paths ? m.paths[i] : join(m.dir!, m.names[i]));
 
-export type Loc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string };
+export type Loc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | { kind: 'dir'; path: string }
+  /** A tool page (see tools/registry.ts), optionally opened on a file. */
+  | { kind: 'tool'; id: string; path: string | null };
 /** Pages that aren't folders (no listing, no sort/view). */
 export const isPage = (l: Loc) => l.kind !== 'dir';
 interface Hist { loc: Loc; sel: string[]; scroll: number }
@@ -82,8 +86,17 @@ export const currentDir = (t: Tab = activeTab()) => { const l = t.loc(); return 
 
 export function tabTitle(t: Tab) {
   const l = t.loc();
+  if (l.kind === 'tool') return l.path ? baseName(l.path) : toolById(l.id)?.label ?? 'Tool';
   return l.kind === 'home' ? 'Home' : l.kind === 'storage' ? 'Storage' : l.kind === 'recent' ? 'Recent changes' : displayName(l.path);
 }
+/** Icon for what a tab shows when it isn't a folder or a search. */
+export function pageIcon(l: Loc): IconName {
+  return l.kind === 'home' ? 'home' : toolAt(l)?.icon ?? 'home';
+}
+const sameLoc = (a: Loc, b: Loc) => a.kind === b.kind && (
+  a.kind === 'dir' ? samePath(a.path, (b as { path: string }).path)
+    : a.kind === 'tool' ? a.id === (b as typeof a).id && (a.path === (b as typeof a).path || samePath(a.path, (b as typeof a).path))
+      : true);
 
 // ── Split view ───────────────────────────────────────────────────────────────
 /** Two tabs shown side by side. Visible while either of them is the active tab. */
@@ -222,7 +235,7 @@ function snapshot(t: Tab): Hist {
 
 export function navigate(t: Tab, loc: Loc, opts: { push?: boolean; dir?: 'fwd' | 'back'; sel?: string[]; scroll?: number } = {}) {
   const cur = t.loc();
-  const same = cur.kind === loc.kind && (loc.kind !== 'dir' || samePath((cur as { path: string }).path, loc.path));
+  const same = sameLoc(cur, loc);
   if (same && !t.search()) { if (loc.kind === 'dir') refresh(t); return; }
   if (opts.push !== false && !same) { t.back.push(snapshot(t)); if (t.back.length > 100) t.back.shift(); t.fwd.length = 0; }
   t.setHist((n) => n + 1);
