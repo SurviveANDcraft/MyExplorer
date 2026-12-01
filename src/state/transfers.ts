@@ -29,6 +29,13 @@ function reveal(id: number) {
   if (shown().has(id)) return;
   setShown((s) => new Set(s).add(id));
 }
+/** Show a running job only once it has run long enough to be worth showing (no flicker for instant ones). */
+function revealIfSlow(id: number) {
+  window.setTimeout(() => {
+    const cur = jobs().find((x) => x.id === id);
+    if (cur && (cur.state === 'running' || cur.state === 'paused' || cur.state === 'queued')) reveal(id);
+  }, QUIET_MS);
+}
 function hide(id: number) {
   if (!shown().has(id)) return;
   setShown((s) => { const n = new Set(s); n.delete(id); return n; });
@@ -50,11 +57,9 @@ function onUpdate(list: TransferJob[]) {
     const prev = lastState.get(j.id);
     if (prev === j.state) continue;
     lastState.set(j.id, j.state);
-    if (j.state === 'running' && !prev?.match(/running|paused/)) {
-      window.setTimeout(() => { const cur = jobs().find((x) => x.id === j.id); if (cur && (cur.state === 'running' || cur.state === 'paused')) reveal(j.id); }, QUIET_MS);
-    }
+    if (j.state === 'running' && !prev?.match(/running|paused/)) revealIfSlow(j.id);
     if (j.state === 'queued' || j.state === 'paused') reveal(j.id);
-    if ((j.state === 'done' || j.state === 'cancelled') && prev && prev !== 'done' && prev !== 'cancelled') finished(j);
+    if ((j.state === 'done' || j.state === 'cancelled') && prev !== 'done' && prev !== 'cancelled') finished(j);
   }
   const ids = new Set(list.map((j) => j.id));
   for (const id of [...lastState.keys()]) if (!ids.has(id)) { lastState.delete(id); hide(id); }
@@ -121,6 +126,7 @@ export async function startTransfer(paths: string[], destDir: string, mode: Tran
   lastState.set(res.job.id, res.job.state);
   setJobs((l) => (l.some((x) => x.id === res.job!.id) ? l : [...l, res.job!]));
   if (res.job.state === 'queued') reveal(res.job.id);
+  if (res.job.state === 'running') revealIfSlow(res.job.id);
   if (res.job.state === 'conflicts') setConflictJob({ job: res.job, conflicts: res.conflicts });
 }
 

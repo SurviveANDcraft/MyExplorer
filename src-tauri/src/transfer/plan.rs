@@ -14,8 +14,9 @@ use crate::util::*;
 
 /// Files in flight at once on SSD / network (chosen from benchmarks, see bench.rs).
 pub const PARALLEL: usize = 8;
-/// Files at least this big are copied unbuffered (no cache pollution, steadier speed).
-pub const UNBUFFERED_FROM: u64 = 256 << 20;
+/// Files at least this big are copied unbuffered. Measured slower than buffered on this NVMe
+/// (3 GB: 15.3 s vs 14.2 s), so off; kept as a knob for other hardware.
+pub const UNBUFFERED_FROM: u64 = u64::MAX;
 /// Conflicts listed individually; the rest follow the "apply to all" answer.
 const MAX_LISTED: usize = 5_000;
 

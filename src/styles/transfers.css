@@ -47,7 +47,8 @@
 .tr-bar.tone-paused > span { background: var(--text-3); }
 .tr-bar.tone-ok > span { background: var(--success); }
 .tr-bar.tone-warn > span { background: var(--warn); }
-.tr-bar.indeterminate > span { width: 35%; right: auto; animation: indet 1.1s var(--ease-in) infinite; }
+.tr-bar.indeterminate > span { width: 35%; right: auto; animation: tr-indet 1.1s var(--ease-in) infinite; }
+@keyframes tr-indet { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 
 /* Fixed line boxes: numbers change ~10×/s without moving anything around them. */
 .tr-detail { display: flex; gap: 8px; height: 16px; font-size: var(--fs-xs); color: var(--text-2); contain: strict; }

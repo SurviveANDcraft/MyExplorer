@@ -376,7 +376,8 @@ fn file(
             }
             Res::Replace if da & FA_DIRECTORY == 0 => {
                 replace = true;
-                record = false;
+                // A replaced file can't be un-replaced, but a moved one can go back where it was.
+                record = run.mode == Mode::Move;
             }
             _ => {
                 dst = crate::shellops::unique_path(parent_of(&dst).unwrap_or(""), file_name(&dst), false);
@@ -732,7 +733,7 @@ fn rename(run: &Run, src: &str, dst: &str, src_dir: bool, top: bool) -> Renamed 
                         let _ = SetFileAttributesW(PCWSTR(wd.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(FA_NORMAL));
                         MoveFileExW(PCWSTR(ws.as_ptr()), PCWSTR(wd.as_ptr()), MOVE_FILE_FLAGS(MOVEFILE_REPLACE_EXISTING.0))
                     }
-                    .map(|_| None)
+                    .map(|_| Some(dst.to_string()))
                 }
                 _ => {
                     let alt = crate::shellops::unique_path(parent_of(dst).unwrap_or(""), file_name(dst), src_dir);

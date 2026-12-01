@@ -125,7 +125,8 @@ fn bench_transfer() {
                 ("engine x16".into(), Some((16, plan::UNBUFFERED_FROM))),
             ],
         };
-        for rep in 0..2 {
+        let reps: usize = std::env::var("MX_BENCH_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
+        for rep in 0..reps {
             for (label, cfg) in &configs {
                 rm(&dst);
                 std::fs::create_dir_all(&dst).unwrap();
@@ -139,7 +140,7 @@ fn bench_transfer() {
         }
         rm(&dst);
         rm(&src);
-        eprintln!("── {name}: best of 2");
+        eprintln!("── {name}: best of {reps}");
         for (label, _) in &configs {
             let best = row.iter().filter(|(l, _)| l == label).map(|(_, t)| *t).fold(f64::MAX, f64::min);
             eprintln!("   {label:18} {best:8.2} s");
