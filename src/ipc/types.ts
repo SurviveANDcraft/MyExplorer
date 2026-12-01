@@ -356,19 +356,23 @@ export interface Commands {
   vedit_place(a: { id: number; x: number; y: number; w: number; h: number; visible: boolean }): void;
   vedit_control(a: { id: number; cmd: VideoEditCmd; value?: number }): void;
   vedit_set(a: { id: number; name: 'video-crop' | 'video-rotate' | 'vf' | 'background-color'; value: string }): void;
-  /** Removed ranges playback jumps over, and where it stops. Source seconds. */
-  vedit_skips(a: { id: number; gaps: [number, number][]; end: number }): void;
+  /** The timeline: clips as source ranges [a, b) in play order, and the clip the playhead is in. */
+  vedit_ranges(a: { id: number; ranges: [number, number][]; clip: number }): void;
+  /** Seek to source time t within timeline clip `clip` (exact, or the nearest keyframe). */
+  vedit_goto(a: { id: number; clip: number; t: number; exact: boolean }): void;
   vedit_close(a: { id: number }): void;
   /** Thumbnails first..=last of count equal slots over [0, dur]; newer requests supersede older ones. */
-  vedit_thumbs(a: { req: number; path: string; count: number; height: number; dur: number; first: number; last: number }): void;
+  vedit_thumbs(a: { req: number; path: string; count: number; height: number; dur: number; first: number; last: number; only?: number[] }): void;
   vedit_thumbs_cancel(a: { req: number }): void;
   vedit_engine(): VideoEngine;
   /** Keyframe at or before each time (source seconds). */
   vedit_keyframes(a: { path: string; times: number[] }): number[];
-  vedit_output_name(a: { path: string; lossless: boolean }): string;
+  vedit_output_name(a: { path: string; lossless: boolean; ext?: string }): string;
   /** Returns the new file's path. Rejects 'cancelled' after vedit_cancel (no file is left behind). */
   vedit_export(a: { spec: VideoExportSpec }): string;
   vedit_cancel(a: { job: number }): void;
+  /** Encode the spec (a short sample of the timeline) to a temporary file and return its size in bytes. */
+  vedit_sample_size(a: { spec: VideoExportSpec }): number;
   /** Windows' open dialog for a video; null = dismissed. */
   vedit_pick(): string | null;
   /** Editing chrome as ASS events in video-window px ('' clears). */
@@ -460,11 +464,13 @@ export interface VideoEditState {
   error: string | null;
   /** Backend clock (ms) when pos was sampled. */
   at: number;
+  /** Timeline clip being shown, and the position in the edited video (timeline seconds, before speed). */
+  clip: number; opos: number;
 }
 export interface VideoEngine { available: boolean; encoder: string; label: string; hardware: boolean }
 export interface VideoExportSpec {
   job: number; src: string;
-  /** Kept parts [a, b) in source seconds, sorted. */
+  /** Clips [a, b) in source seconds, in timeline order (any order; footage may repeat). */
   segments: [number, number][];
   lossless: boolean;
   /** Extra clockwise rotation. */
@@ -479,4 +485,11 @@ export interface VideoExportSpec {
   overlays: { png: string; x: number; y: number; start: number; end: number }[];
   /** Output-pixel boxes blurred for source time [start, end). */
   blurs: { x: number; y: number; w: number; h: number; start: number; end: number }[];
+  /** 'gif': an animated GIF (width/height, gifFps) instead of an MP4. */
+  format?: 'mp4' | 'gif';
+  gifFps?: number;
+  /** Re-encode so the file stays under this many bytes (bitrate is then a cap the backend may lower). */
+  maxBytes?: number;
+  /** Audio bits per second (default 192k). */
+  audioBitrate?: number;
 }

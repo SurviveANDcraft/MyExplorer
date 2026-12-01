@@ -186,53 +186,79 @@ html.vx-open .app { background: transparent !important; }
 .vx-sizes button { padding: 0 9px; height: 24px; font-weight: 600; font-size: var(--fs-sm); }
 
 /* Timeline */
-.vx-tl { position: relative; padding: 0 16px 10px; touch-action: none; }
+.vx-tl { position: relative; padding: 0 16px 10px; touch-action: none; --vx-glide: calc(220ms * var(--speed)); }
 .vx-tl-in { position: relative; }
-.vx-ruler { position: relative; height: 22px; overflow: hidden; }
-.vx-tick { position: absolute; left: 0; bottom: 4px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; padding-left: 4px; }
-.vx-tick::before { content: ""; position: absolute; left: 0; bottom: -4px; height: 6px; width: 1px; background: var(--hairline-strong); }
-.vx-track { position: relative; height: 56px; border-radius: 8px; overflow: hidden; background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--hairline); cursor: text; }
-.vx-strip { position: absolute; inset: 2px 0; overflow: hidden; }
-.vx-tile { position: absolute; left: 0; top: 0; bottom: 0; overflow: hidden; background: var(--skeleton); }
+.vx-ruler { position: relative; height: 24px; overflow: hidden; cursor: default; }
+.vx-tick { position: absolute; left: 0; bottom: 5px; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; padding-left: 4px; pointer-events: none; }
+.vx-tick::before { content: ""; position: absolute; left: 0; bottom: -5px; height: 6px; width: 1px; background: var(--hairline-strong); }
+.vx-fit {
+  position: absolute; right: 0; top: 2px; height: 20px; width: 26px; border-radius: 6px; display: grid; place-items: center;
+  color: var(--text-2); background: var(--vx-dock); box-shadow: -8px 0 8px var(--vx-dock);
+  transition: background-color var(--t-press) var(--ease-in), color var(--t-press) var(--ease-in);
+}
+.vx-fit:hover { background: var(--hover); color: var(--text); }
+.vx-track { position: relative; height: 58px; border-radius: 8px; background: var(--surface-sunk); box-shadow: inset 0 0 0 1px var(--hairline); }
+/* Clips: positioned in timeline px; scrolling moves the whole layer (never animated). */
+.vx-clips { position: absolute; inset: 3px 0; clip-path: inset(-10px 0 -10px 0); }
+.vx-clip { position: absolute; left: 0; top: 0; bottom: 0; contain: layout style; }
+.vx-tl.anim .vx-clip { transition: transform var(--vx-glide) var(--ease-in), width var(--vx-glide) var(--ease-in); }
+.vx-tl .vx-clip.lift { transition: none; z-index: 4; cursor: grabbing; }
+.vx-tl.dragging { cursor: grabbing; }
+.vx-clip-body {
+  position: absolute; inset: 0 1px; border-radius: 6px; overflow: hidden; background: var(--skeleton);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.22);
+  transition: box-shadow var(--t-press) var(--ease-in), transform calc(140ms * var(--speed)) var(--ease-in);
+}
+.vx-clip-body::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+.vx-clip.one .vx-clip-body { inset: 0; }
+.vx-clip.sel .vx-clip-body::after { box-shadow: inset 0 0 0 2.5px var(--vx-keep); }
+.vx-clip.lift .vx-clip-body { transform: translateY(-3px); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.3); }
+.vx-tile { position: absolute; left: 0; top: 0; bottom: 0; overflow: hidden; }
 .vx-tile img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity calc(160ms * var(--speed)) var(--ease-in); }
 .vx-tile img.in { opacity: 1; }
-.vx-gap { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--vx-dock) 72%, transparent);
-  background-image: repeating-linear-gradient(135deg, transparent 0 6px, var(--hairline-strong) 6px 7px); }
-.vx-gap.sel { box-shadow: inset 0 0 0 2px var(--text-3); }
-.vx-seg { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 8px; box-shadow: inset 0 0 0 3px var(--vx-keep); pointer-events: none; }
-.vx-seg.solo { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--vx-keep) 70%, transparent); }
-.vx-seg.sel { box-shadow: inset 0 0 0 3px var(--vx-keep), inset 0 0 0 200px rgba(245, 197, 66, 0.12); }
-.vx-h {
-  position: absolute; top: 0; bottom: 0; width: 14px; background: var(--vx-keep); pointer-events: auto; cursor: ew-resize;
-  display: grid; place-items: center; touch-action: none;
+.vx-clip-len {
+  position: absolute; left: 14px; top: 4px; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; line-height: 15px;
+  color: #fff; background: rgba(0, 0, 0, 0.55); pointer-events: none;
 }
-.vx-h i { width: 3px; height: 18px; border-radius: 2px; background: var(--vx-keep-ink); opacity: 0.55; }
-.vx-h-a { left: 0; border-radius: 8px 0 0 8px; }
-.vx-h-b { right: 0; border-radius: 0 8px 8px 0; }
-.vx-h:hover i { opacity: 0.9; }
-.vx-hover { position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.6); pointer-events: none; mix-blend-mode: difference; }
-.vx-hover span { display: none; }
-.vx-playhead { position: absolute; left: 0; top: 18px; bottom: 6px; width: 0; z-index: 2; pointer-events: none; }
-.vx-playhead::before { content: ""; position: absolute; left: -1px; top: 4px; bottom: 0; width: 2px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px var(--vx-dock); }
+/* Trim handles: a thin grip on hover, solid tabs on the selected clip. */
+.vx-clip-h { position: absolute; top: 0; bottom: 0; width: 12px; cursor: ew-resize; display: grid; place-items: center; z-index: 1; touch-action: none; }
+.vx-clip-ha { left: 1px; border-radius: 6px 0 0 6px; }
+.vx-clip-hb { right: 1px; border-radius: 0 6px 6px 0; }
+.vx-clip-h i { width: 3px; height: 20px; border-radius: 2px; background: var(--vx-keep); opacity: 0; transition: opacity var(--t-press) var(--ease-in); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25); }
+.vx-clip:hover .vx-clip-h i { opacity: 0.85; }
+.vx-clip.sel .vx-clip-h { background: var(--vx-keep); }
+.vx-clip.sel .vx-clip-h i { opacity: 0.55; background: var(--vx-keep-ink); box-shadow: none; }
+.vx-clip.sel .vx-clip-h:hover i { opacity: 0.9; }
+.vx-clip.lift .vx-clip-h { display: none; }
+.vx-hover { position: absolute; left: 0; top: 24px; height: 58px; width: 1px; background: var(--text-3); opacity: 0.55; pointer-events: none; z-index: 2; }
+.vx-snapline { position: absolute; left: -0.5px; top: 14px; bottom: 0; width: 1px; background: var(--vx-keep); pointer-events: none; z-index: 5; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.3); }
+.vx-snapline::before { content: ""; position: absolute; left: -3.5px; top: 0; width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: var(--vx-keep); }
+.vx-playhead { position: absolute; left: 0; top: 4px; bottom: 0; width: 0; z-index: 3; pointer-events: none; }
+.vx-playhead::before { content: ""; position: absolute; left: -1px; top: 12px; bottom: 0; width: 2px; background: var(--text); border-radius: 1px; box-shadow: 0 0 0 1px var(--vx-dock); }
 .vx-playhead-knob {
-  position: absolute; left: -7px; top: -2px; width: 14px; height: 10px; border-radius: 3px 3px 7px 7px; background: var(--text);
-  pointer-events: auto; cursor: grab; box-shadow: 0 0 0 1px var(--vx-dock);
+  position: absolute; left: -7px; top: 0; width: 14px; height: 15px; background: var(--text);
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); border-radius: 3px 3px 0 0;
+  pointer-events: auto; cursor: grab; transition: transform var(--t-press) var(--ease-in);
 }
-.vx-playhead-knob::after { content: ""; position: absolute; inset: -8px -6px; }
+.vx-playhead-knob::after { content: ""; position: absolute; inset: -6px -8px; }
+.vx-playhead-knob:hover, .vx-playhead.live .vx-playhead-knob { transform: scale(1.12); }
+.vx-playhead.live .vx-playhead-knob { cursor: grabbing; }
 .vx-lanes { position: relative; margin-top: 6px; max-height: 72px; overflow-x: hidden; overflow-y: auto; transition: height calc(160ms * var(--speed)) var(--ease-in); }
 .vx-abar {
   position: absolute; left: 0; top: 0; height: 22px; border-radius: 6px; display: flex; align-items: center; gap: 5px; padding: 0 10px;
   background: color-mix(in srgb, var(--c) 26%, var(--vx-dock)); color: var(--text); font-size: var(--fs-xs); font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 60%, transparent); cursor: grab; overflow: hidden; touch-action: none; min-width: 6px;
 }
+.vx-tl.anim .vx-abar { transition: transform var(--vx-glide) var(--ease-in), width var(--vx-glide) var(--ease-in); }
 .vx-abar.light { background: var(--hover); box-shadow: inset 0 0 0 1px var(--hairline-strong); }
 .vx-abar.sel { box-shadow: inset 0 0 0 2px var(--accent); }
 .vx-abar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .vx-abar-e { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
 .vx-abar-s { left: 0; } .vx-abar-en { right: 0; }
 .vx-abar.sel .vx-abar-e::before { content: ""; position: absolute; top: 5px; bottom: 5px; left: 3px; width: 2px; border-radius: 1px; background: var(--accent); }
-.vx-scroll { position: relative; height: 4px; margin-top: 6px; border-radius: 2px; background: var(--hover); }
-.vx-scroll-thumb { position: absolute; top: 0; bottom: 0; border-radius: 2px; background: var(--text-3); min-width: 8px; }
+.vx-scroll { position: relative; height: 6px; margin-top: 6px; border-radius: 3px; background: var(--hover); cursor: default; }
+.vx-scroll-thumb { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--text-3); min-width: 12px; opacity: 0.7; transition: opacity var(--t-press) var(--ease-in); }
+.vx-scroll:hover .vx-scroll-thumb { opacity: 1; }
 
 /* Start screen */
 .vx-start { grid-row: 2 / 4; overflow: auto; background: var(--surface); display: flex; flex-direction: column; align-items: center; padding: 48px 24px; gap: 36px; }
@@ -272,6 +298,7 @@ html.vx-open .app { background: transparent !important; }
 .vx-sheet-sub { color: var(--text-2); font-size: var(--fs-sm); line-height: 1.45; overflow-wrap: anywhere; }
 .vx-sheet-sub b { color: var(--text); font-weight: 600; }
 .vx-row { display: grid; gap: 8px; }
+.vx-row-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .vx-label { font-size: var(--fs-xs); color: var(--text-3); font-weight: 600; }
 .vx-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .vx-mode {

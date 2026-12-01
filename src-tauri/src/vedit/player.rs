@@ -4,9 +4,10 @@
 //! (crop frame, handles) as ASS vector graphics, annotations as bitmaps the page paints with the
 //! exact code the export uses. Nothing to keep in sync, no flicker on move/resize/DPI change.
 //!
-//! Positions are reported per frame (throttled to ~60 Hz) so the playhead stays smooth, and
-//! removed parts of the timeline are skipped right here on the event thread, one frame late at
-//! most, instead of round-tripping through the UI.
+//! Positions are reported per frame (throttled to ~60 Hz) so the playhead stays smooth, and the
+//! timeline's clips (an ordered list of source ranges, see `Plan`) are followed right here on the
+//! event thread: at the end of a clip playback jumps to the next one, one frame early, instead of
+//! round-tripping through the UI.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -43,16 +44,46 @@ pub struct EdState {
     pub error: Option<String>,
     /// Monotonic stamp (ms) so the UI can extrapolate the playhead between reports.
     pub at: f64,
+    /// Index of the timeline clip being shown (see `Plan`).
+    pub clip: i64,
+    /// Position in the edited video (timeline seconds, before speed).
+    pub opos: f64,
 }
 
+/// The timeline: clips in play order, each a source range [a, b). Clips may come in any order
+/// and may repeat footage; playback runs through them one after the other.
 #[derive(Default)]
-struct Skips {
-    /// Removed ranges [a, b) in source seconds, sorted; playback jumps from a to b.
-    gaps: Vec<(f64, f64)>,
-    /// Playback stops here (end of the last kept part).
-    end: f64,
-    /// A jump is in flight to this target; ignore positions until it lands.
-    jumping: Option<f64>,
+struct Plan {
+    ranges: Vec<(f64, f64)>,
+    /// Timeline start of each clip.
+    offs: Vec<f64>,
+    /// Clip being shown.
+    cur: usize,
+    /// A jump to the next clip is in flight to this source time; ignore positions until it lands.
+    jumping: Option<(f64, Instant)>,
+}
+
+impl Plan {
+    fn set(&mut self, ranges: Vec<(f64, f64)>) {
+        let mut t = 0.0;
+        self.offs = ranges
+            .iter()
+            .map(|(a, b)| {
+                let o = t;
+                t += b - a;
+                o
+            })
+            .collect();
+        self.ranges = ranges;
+    }
+    /// Timeline position of source time `pos` in the current clip.
+    fn out_pos(&self, pos: f64) -> f64 {
+        let Some(&(a, b)) = self.ranges.get(self.cur) else { return pos };
+        if self.jumping.is_some() {
+            return self.offs[self.cur];
+        }
+        self.offs[self.cur] + (pos - a).clamp(0.0, b - a)
+    }
 }
 
 /// One annotation bitmap (premultiplied BGRA), shown by mpv while the position is in its range.
@@ -80,7 +111,7 @@ pub struct EdPlayer {
     pub hwnd: isize,
     gen: AtomicU64,
     state: Mutex<EdState>,
-    skips: Mutex<Skips>,
+    plan: Mutex<Plan>,
     last_emit: Mutex<Instant>,
     closed: AtomicBool,
     /// Decoding to system memory (needed while a software filter runs).
@@ -113,8 +144,9 @@ impl EdPlayer {
         emit("vedit:state", s);
     }
 
-    /// Called with every new position while playing: hop over removed parts, stop at the end.
-    fn check_skips(&self, pos: f64) {
+    /// Called with every new position while playing: at the end of a clip go on with the next
+    /// one (a seek unless it continues the same footage), stop after the last.
+    fn follow_plan(&self, pos: f64) {
         let (paused, fps) = {
             let s = self.state.lock();
             (s.paused, s.fps)
@@ -122,32 +154,39 @@ impl EdPlayer {
         if paused {
             return;
         }
-        let mut k = self.skips.lock();
-        if let Some(t) = k.jumping {
-            if (pos - t).abs() < 0.25 {
+        let mut k = self.plan.lock();
+        if let Some((t, at)) = k.jumping {
+            if (pos - t).abs() < 0.25 || at.elapsed() > Duration::from_millis(1500) {
                 k.jumping = None;
             }
             return;
         }
-        // React while the frame *before* a removed part is on screen, so no removed frame ever
-        // shows: the seek lands before the next frame is due.
+        let Some(&(a, b)) = k.ranges.get(k.cur) else { return };
+        // React while the clip's last frame is on screen, so nothing past it ever shows: the seek
+        // lands before the next frame is due.
         let frame = if fps > 0.0 { 1.0 / fps } else { 1.0 / 30.0 };
         let half = frame / 2.0;
         let next = pos + frame;
-        if k.end > 0.0 && next >= k.end - half {
-            let end = k.end;
-            drop(k);
-            self.mpv.set("pause", "yes");
-            if pos >= end - half {
-                // Already past it (e.g. a slow report): rest on the last kept frame.
-                self.mpv.cmd_async(&["seek", &format!("{}", (end - frame).max(0.0)), "absolute+exact"]);
-            }
+        if pos < a - half - 0.25 || next < b - half {
             return;
         }
-        if let Some(&(_, b)) = k.gaps.iter().find(|(a, b)| next >= *a - half && pos < *b - half) {
-            k.jumping = Some(b);
+        if k.cur + 1 < k.ranges.len() {
+            let (na, _) = k.ranges[k.cur + 1];
+            k.cur += 1;
+            if (na - b).abs() < half {
+                // The next clip continues this footage: keep playing.
+                return;
+            }
+            k.jumping = Some((na, Instant::now()));
             drop(k);
-            self.mpv.cmd_async(&["seek", &format!("{b}"), "absolute+exact"]);
+            self.mpv.cmd_async(&["seek", &format!("{na}"), "absolute+exact"]);
+            return;
+        }
+        drop(k);
+        self.mpv.set("pause", "yes");
+        if pos >= b - half {
+            // Already past it (e.g. a slow report): rest on the clip's last frame.
+            self.mpv.cmd_async(&["seek", &format!("{}", (b - frame).max(0.0)), "absolute+exact"]);
         }
     }
 }
@@ -211,7 +250,7 @@ pub async fn open(path: String) -> AppResult<Opened> {
         hwnd,
         gen: AtomicU64::new(1),
         state: Mutex::new(EdState { id, gen: 1, paused: true, speed: 1.0, ..Default::default() }),
-        skips: Mutex::new(Skips::default()),
+        plan: Mutex::new(Plan::default()),
         last_emit: Mutex::new(Instant::now()),
         closed: AtomicBool::new(false),
         soft: AtomicBool::new(false),
@@ -277,8 +316,14 @@ fn event_loop(p: Arc<EdPlayer>) {
                     }
                 }
                 if let Some(pos) = new_pos {
-                    p.check_skips(pos);
+                    p.follow_plan(pos);
                     p.sync_overlays(pos);
+                }
+                {
+                    let k = p.plan.lock();
+                    let mut s = p.state.lock();
+                    s.clip = k.cur as i64;
+                    s.opos = k.out_pos(s.pos);
                 }
                 p.emit(force);
             }
@@ -322,7 +367,7 @@ pub fn control(id: u32, cmd: &str, value: Option<f64>) -> AppResult<()> {
     let m = &p.mpv;
     match cmd {
         "play" => {
-            p.skips.lock().jumping = None;
+            p.plan.lock().jumping = None;
             m.set("pause", "no");
         }
         "pause" => {
@@ -371,14 +416,33 @@ pub fn set_prop(id: u32, name: &str, value: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn set_skips(id: u32, gaps: Vec<(f64, f64)>, end: f64) -> AppResult<()> {
+/// The timeline's clips (source ranges in play order) and the clip the playhead is in.
+pub fn set_ranges(id: u32, ranges: Vec<(f64, f64)>, clip: usize) -> AppResult<()> {
     let p = get(id)?;
-    let mut k = p.skips.lock();
-    let mut g: Vec<(f64, f64)> = gaps.into_iter().filter(|(a, b)| b > a).collect();
-    g.sort_by(|a, b| a.0.total_cmp(&b.0));
-    k.gaps = g;
-    k.end = end;
-    k.jumping = None;
+    {
+        let mut k = p.plan.lock();
+        k.set(ranges.into_iter().filter(|(a, b)| b > a).collect());
+        k.cur = clip.min(k.ranges.len().saturating_sub(1));
+        k.jumping = None;
+        let mut s = p.state.lock();
+        s.clip = k.cur as i64;
+        s.opos = k.out_pos(s.pos);
+    }
+    p.emit(true);
+    Ok(())
+}
+
+/// Show source time `t` as part of timeline clip `clip` (exact, or the nearest keyframe).
+pub fn goto(id: u32, clip: usize, t: f64, exact: bool) -> AppResult<()> {
+    let p = get(id)?;
+    {
+        let mut k = p.plan.lock();
+        k.cur = clip.min(k.ranges.len().saturating_sub(1));
+        k.jumping = None;
+        let mut s = p.state.lock();
+        s.clip = k.cur as i64;
+    }
+    p.mpv.cmd_async(&["seek", &format!("{t}"), if exact { "absolute+exact" } else { "absolute+keyframes" }]);
     Ok(())
 }
 

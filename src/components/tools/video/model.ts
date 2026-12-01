@@ -3,8 +3,9 @@
 // or `begin`/`live`/`end` (a drag: many updates, one undo step).
 import { createSignal } from 'solid-js';
 
-/** Kept part of the source, in seconds: frames with a <= t < b. */
-export interface Seg { a: number; b: number }
+/** A clip on the timeline: source seconds, frames with a <= t < b. `doc.segs` lists the clips in
+ *  play order (any order; footage may repeat). `id` stays with the clip through edits. */
+export interface Seg { a: number; b: number; id?: number }
 /** A rectangle in picture pixels (the source frame, upright, after rotation). */
 export interface Rect { x: number; y: number; w: number; h: number }
 export type AnnKind = 'text' | 'arrow' | 'rect' | 'blur';
@@ -41,7 +42,7 @@ export interface Doc {
 }
 
 export const emptyDoc = (dur: number): Doc => ({
-  segs: [{ a: 0, b: dur }], crop: null, aspect: 'original', rotate: 0, mute: false, speed: 1, anns: [],
+  segs: [{ a: 0, b: dur, id: 1 }], crop: null, aspect: 'original', rotate: 0, mute: false, speed: 1, anns: [],
   outSize: 'original', customH: 720, quality: 'balanced',
 });
 

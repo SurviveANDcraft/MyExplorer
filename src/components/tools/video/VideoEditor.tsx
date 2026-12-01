@@ -179,6 +179,7 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
     else if (ctrl && (lk === 'y' || (lk === 'z' && e.shiftKey))) redo();
     else if (ctrl && lk === 'e') openExport();
     else if (ctrl && lk === 's') openExport();
+    else if (ctrl && lk === 'd') { const s = ed.sel(); if (s?.kind === 'seg') ed.duplicate(s.i); else handled = false; }
     else if (ctrl) handled = false;
     else if (k === ' ' || lk === 'k') ed.togglePlay();
     else if (k === 'ArrowLeft') ed.step(e.shiftKey ? -Math.round(ed.fps()) : -1);
@@ -224,15 +225,7 @@ function EditorView(p: { path: string; close: () => void; dropping: boolean }) {
   };
 
   /** Where the playhead is in the edited video (the total next to it is the edited length too). */
-  const outPos = () => {
-    const t = ed.pos();
-    let acc = 0;
-    for (const s of ed.doc().segs) {
-      if (t < s.a) break;
-      acc += Math.min(t, s.b) - s.a;
-    }
-    return acc / (ed.doc().speed || 1);
-  };
+  const outPos = () => ed.opos() / (ed.doc().speed || 1);
   const time = () => fmtTime(outPos(), true, ed.dur() >= 3600);
   const outTime = () => fmtTime(ed.outLength(), true, ed.outLength() >= 3600);
   const trimmed = () => ed.doc().segs.length !== 1 || ed.doc().segs[0].a > 1e-6 || Math.abs(ed.doc().segs[0].b - ed.dur()) > 1e-3;
@@ -312,7 +305,6 @@ function ToolBtn(p: { ed: Editor; t: Tool; icon: VxIconName; label: string; keyH
 function ToolOptions(p: { ed: Editor; tl: () => TimelineApi | undefined }) {
   const ed = p.ed;
   const segSel = () => { const s = ed.sel(); return s?.kind === 'seg' ? s.i : -1; };
-  const gapSel = () => { const s = ed.sel(); return s?.kind === 'gap' ? s : null; };
   return (
     <div class="vx-opts">
       <Switch>
@@ -321,16 +313,12 @@ function ToolOptions(p: { ed: Editor; tl: () => TimelineApi | undefined }) {
           <button class="vx-opt" onClick={ed.setOut} data-tip="End the part after this frame  (O)"><VxIcon name="outPoint" size={15} />Set end</button>
           <button class="vx-opt" onClick={ed.split} data-tip="Split at the playhead  (S)"><VxIcon name="split" size={15} />Split</button>
           <span class="vx-opt-sep" />
-          <Show when={gapSel()} fallback={
-            <button class="vx-opt" disabled={segSel() < 0 || ed.doc().segs.length < 2} onClick={() => ed.removeSeg(segSel())}
-              data-tip={ed.doc().segs.length < 2 ? 'Split first, then select a part to remove' : 'Remove the selected part  (Delete)'}>
-              <VxIcon name="trash" size={15} />Remove part
-            </button>
-          }>
-            {(g) => <button class="vx-opt" onClick={() => ed.restoreGap(g().a, g().b)} data-tip="Put the removed part back"><VxIcon name="restore" size={15} />Restore part</button>}
-          </Show>
+          <button class="vx-opt" disabled={segSel() < 0 || ed.doc().segs.length < 2} onClick={() => ed.removeSeg(segSel())}
+            data-tip={ed.doc().segs.length < 2 ? 'Split first, then select a clip to remove' : 'Remove the selected clip  (Delete)'}>
+            <VxIcon name="trash" size={15} />Remove clip
+          </button>
           <span class="flex" />
-          <span class="vx-opt-hint">Drag the edges of a part to trim · click a part to select it</span>
+          <span class="vx-opt-hint">Drag a clip to move it · drag its edges to trim · Alt turns snapping off</span>
         </Match>
         <Match when={ed.tool() === 'crop'}>
           <div class="seg vx-aspects">

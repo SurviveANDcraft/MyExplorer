@@ -1,10 +1,11 @@
 // Editor state and actions, independent of the UI that drives them.
-import { batch, createEffect, createMemo, createSignal, on, onCleanup } from 'solid-js';
+import { batch, createEffect, createMemo, createSignal, on, onCleanup, untrack } from 'solid-js';
 import { createPlayer } from './player';
 import {
-  Ann, AnnKind, Aspect, aspectRatio, createHistory, Doc, emptyDoc, fitAspect, gaps, keptLength, Rect, rotAnn, rotRect,
-  Rotation, segAt, snapFrame, toStorage,
+  Ann, AnnKind, Aspect, aspectRatio, createHistory, Doc, emptyDoc, fitAspect, keptLength, Rect, rotAnn, rotRect,
+  Rotation, snapFrame, toStorage,
 } from './model';
+import { layout, moved, newClipId, toSource, totalOf } from './clips';
 import { measureText } from './render';
 
 export type Tool = 'trim' | 'crop' | 'annotate';
@@ -49,50 +50,75 @@ export function createEditor(path: string) {
     return tool() === 'crop' || !c ? { x: 0, y: 0, w: W(), h: H() } : c;
   };
 
+  // ── Timeline ───────────────────────────────────────────────────────────────
+  // doc.segs are the clips in play order; the timeline runs through them back to back (clips.ts).
+  const clips = createMemo(() => layout(doc().segs));
+  /** Length of the edited video (timeline seconds, before speed). */
+  const total = () => totalOf(doc().segs);
+
   // ── Playhead clock ─────────────────────────────────────────────────────────
+  /** Source time of the frame on screen (what annotations and the stage go by). */
   const [pos, setPos] = createSignal(0);
+  /** Timeline time of the playhead. */
+  const [opos, setOpos] = createSignal(0);
+  /** Index of the clip the playhead is in. */
+  const [clipIdx, setClipIdx] = createSignal(0);
   let raf = 0;
-  const tick = () => { raf = requestAnimationFrame(tick); const t = player.now(); if (Math.abs(t - pos()) > 1e-4) setPos(t); };
+  const tick = () => {
+    raf = requestAnimationFrame(tick);
+    const t = player.now(), o = player.onow(), c = player.clipIdx();
+    batch(() => {
+      if (Math.abs(t - pos()) > 1e-4) setPos(t);
+      if (Math.abs(o - opos()) > 1e-4) setOpos(o);
+      if (c !== clipIdx()) setClipIdx(c);
+    });
+  };
   raf = requestAnimationFrame(tick);
   onCleanup(() => cancelAnimationFrame(raf));
   const playing = () => !!st() && !st()!.paused;
 
-  // ── Transport ──────────────────────────────────────────────────────────────
-  const clampT = (t: number) => Math.max(0, Math.min(dur() - frame() * 0.5, t));
-  function seek(t: number, exact = true) {
-    t = exact ? snapFrame(clampT(t), fps()) : clampT(t);
-    player.expect(t);
-    player.ctl(exact ? 'seek' : 'scrub', t);
+  // ── Transport (timeline time) ──────────────────────────────────────────────
+  /** A frame time inside the timeline (the last frame at most). */
+  const clampO = (o: number) => Math.max(0, Math.min(snapFrame(Math.max(0, o), fps()), snapFrame(total(), fps()) - frame()));
+  /** Show timeline time o: exact, or (scrubbing) the nearest keyframe. */
+  function seek(o: number, exact = true) {
+    const t = exact ? clampO(o) : Math.max(0, Math.min(total() - frame() * 0.5, o));
+    const at = toSource(clips(), t);
+    if (!at) return;
+    player.goto(at.c.i, at.s, t, exact);
   }
-  const lastEnd = () => { const s = doc().segs; return s.length ? s[s.length - 1].b : dur(); };
-  const firstStart = () => doc().segs[0]?.a ?? 0;
+  /** Timeline end and start (kept for callers from before the timeline had clips). */
+  const lastEnd = () => total();
+  const firstStart = () => 0;
   function togglePlay() {
     if (!ready()) return;
     if (playing()) { player.ctl('pause'); return; }
-    const t = pos();
-    // From the end (or past it), start over at the first kept frame.
-    if (t >= lastEnd() - frame() * 1.5 || t < firstStart() - frame() * 0.5) seek(firstStart());
+    // From the end, start over.
+    if (opos() >= total() - frame() * 1.5) seek(0);
     player.ctl('play');
   }
+  /** Frame steps in timeline time: across joins, like playback. */
   function step(n: number) {
     if (playing()) player.ctl('pause');
-    const from = snapFrame(pos(), fps());
-    let t = from + n * frame();
-    // Stepping from kept video jumps over removed parts, like playback does.
-    const inGap = (x: number) => gaps(doc().segs, dur()).find((g) => x >= g.a - 1e-6 && x < g.b - 1e-6);
-    const g = inGap(t);
-    if (g && !inGap(from)) {
-      const last = doc().segs[doc().segs.length - 1];
-      if (n > 0) t = g.b < dur() - 1e-6 && last && g.a < last.b ? g.b : from;
-      else t = g.a > 1e-6 ? g.a - frame() : from;
-    }
-    seek(t);
+    // From the player's latest position, not the per-frame signal: key repeat outruns frames.
+    seek(snapFrame(player.onow(), fps()) + n * frame());
   }
 
-  // Keep the backend's skip list (removed parts) in sync.
-  createEffect(on([() => doc().segs, ready], ([segs]) => {
-    if (!ready()) return;
-    player.skips(gaps(segs, dur()).map((g) => [g.a, g.b] as [number, number]), segs.length ? segs[segs.length - 1].b : dur());
+  /** Where the playhead goes after the next edit (default: it keeps its timeline time). */
+  let landAt: number | null = null;
+  // Keep the backend's clip list in sync; the playhead keeps its timeline time through edits.
+  createEffect(on([clips, ready], ([cl]) => {
+    if (!ready() || !cl.length) return;
+    untrack(() => {
+      const o = landAt ?? opos();
+      landAt = null;
+      const t = clampO(o);
+      const at = toSource(cl, t)!;
+      player.ranges(cl.map((c) => [c.a, c.b] as [number, number]), at.c.i);
+      if (scrubbing()) return;
+      if (Math.abs(at.s - pos()) > frame() * 0.75) seek(t);
+      else player.expect(t, pos(), at.c.i);
+    });
   }));
   // Rotation and the cropped view are applied by mpv (GPU), so editing costs nothing.
   createEffect(on([() => doc().rotate, ready], ([r]) => { if (ready()) player.set('video-rotate', String(r)); }));
@@ -149,58 +175,66 @@ export function createEditor(path: string) {
   const commit = (patch: Partial<Doc>) => hist.commit({ ...doc(), ...patch });
   const live = (patch: Partial<Doc>) => hist.live({ ...doc(), ...patch });
 
+  /** The clip under the playhead and the source frame shown. */
+  const here = () => toSource(clips(), snapFrame(opos(), fps()));
+  /** S: split the clip under the playhead; the right half is selected. */
   function split() {
-    const t = snapFrame(pos(), fps());
+    const at = here();
+    if (!at) return false;
+    const { c, s } = at;
+    if (s - c.a < frame() * 0.5 || c.b - s < frame() * 0.5) return false;
     const segs = doc().segs;
-    const i = segAt(segs, t);
-    if (i < 0) return false;
-    const s = segs[i];
-    if (t - s.a < frame() * 0.5 || s.b - t < frame() * 0.5) return false;
-    commit({ segs: [...segs.slice(0, i), { a: s.a, b: t }, { a: t, b: s.b }, ...segs.slice(i + 1)] });
-    setSel({ kind: 'seg', i: i + 1 });
+    commit({ segs: [...segs.slice(0, c.i), { a: c.a, b: s, id: c.id }, { a: s, b: c.b, id: newClipId() }, ...segs.slice(c.i + 1)] });
+    setSel({ kind: 'seg', i: c.i + 1 });
     return true;
   }
-  /** I: the part under the playhead (or the next one) starts here. */
+  /** I: the clip under the playhead starts at this frame (the playhead stays on it). */
   function setIn() {
-    const t = snapFrame(pos(), fps());
-    const segs = doc().segs;
-    let i = segAt(segs, t);
-    if (i < 0) i = segs.findIndex((s) => s.a > t);
-    if (i < 0) return;
-    const minA = i > 0 ? segs[i - 1].b : 0;
-    const a = Math.max(minA, Math.min(t, segs[i].b - frame()));
-    commit({ segs: segs.map((s, k) => (k === i ? { a, b: s.b } : s)) });
+    const at = here();
+    if (!at) return;
+    const { c, s } = at;
+    const a = Math.min(s, c.b - frame());
+    if (Math.abs(a - c.a) < 1e-6) return;
+    landAt = c.o;
+    commit({ segs: doc().segs.map((x, k) => (k === c.i ? { ...x, a } : x)) });
   }
-  /** O: the part under the playhead (or the previous one) ends after this frame. */
+  /** O: the clip under the playhead ends after this frame. */
   function setOut() {
-    const t = snapFrame(pos(), fps()) + frame();
-    const segs = doc().segs;
-    let i = segAt(segs, t - frame());
-    if (i < 0) { for (let k = segs.length - 1; k >= 0; k--) if (segs[k].b <= t) { i = k; break; } }
-    if (i < 0) return;
-    const maxB = i < segs.length - 1 ? segs[i + 1].a : dur();
-    const b = Math.min(maxB, Math.max(t, segs[i].a + frame()));
-    commit({ segs: segs.map((s, k) => (k === i ? { a: s.a, b } : s)) });
+    const at = here();
+    if (!at) return;
+    const { c, s } = at;
+    const b = Math.max(c.a + frame(), Math.min(c.b, s + frame()));
+    if (Math.abs(b - c.b) < 1e-6) return;
+    commit({ segs: doc().segs.map((x, k) => (k === c.i ? { ...x, b } : x)) });
   }
+  /** Remove a clip; the ones after it close up. */
   function removeSeg(i: number) {
     const segs = doc().segs;
-    if (segs.length <= 1) return false;
+    if (segs.length <= 1 || !segs[i]) return false;
+    // The playhead was on it: land at the join.
+    if (clipIdx() === i) landAt = clips()[i].o;
     commit({ segs: segs.filter((_, k) => k !== i) });
     setSel(null);
     return true;
   }
-  /** Put a removed range back (merging with its neighbours). */
-  function restoreGap(a: number, b: number) {
-    const segs = [...doc().segs, { a, b }].sort((x, y) => x.a - y.a);
-    const out: { a: number; b: number }[] = [];
-    for (const s of segs) {
-      const last = out[out.length - 1];
-      if (last && s.a <= last.b + 1e-6) last.b = Math.max(last.b, s.b);
-      else out.push({ ...s });
-    }
-    commit({ segs: out });
-    setSel(null);
+  /** Drag a clip to another place: it ends up at index `to`. */
+  function moveClip(from: number, to: number) {
+    const segs = doc().segs;
+    if (!segs[from] || from === to) return;
+    commit({ segs: moved(segs, from, to) });
+    setSel({ kind: 'seg', i: Math.max(0, Math.min(segs.length - 1, to)) });
   }
+  /** Ctrl+D: a copy of the clip right after it. */
+  function duplicate(i: number) {
+    const segs = doc().segs;
+    const s = segs[i];
+    if (!s) return false;
+    commit({ segs: [...segs.slice(0, i + 1), { a: s.a, b: s.b, id: newClipId() }, ...segs.slice(i + 1)] });
+    setSel({ kind: 'seg', i: i + 1 });
+    return true;
+  }
+  /** Removed footage now simply isn't on the timeline (nothing to restore in place). */
+  function restoreGap(_a: number, _b: number) { setSel(null); }
   function deleteSel() {
     const s = sel();
     if (!s) return false;
@@ -238,7 +272,7 @@ export function createEditor(path: string) {
   };
   function newAnn(kind: AnnKind, r: { x: number; y: number; w: number; h: number }): Ann {
     const t = snapFrame(pos(), fps());
-    const segEnd = (() => { const i = segAt(doc().segs, t); return i >= 0 ? doc().segs[i].b : dur(); })();
+    const segEnd = (() => { const c = clips()[clipIdx()]; return c && t >= c.a - 1e-6 && t < c.b ? c.b : dur(); })();
     const end = Math.min(dur(), Math.max(t + 1, Math.min(t + 3, segEnd)));
     const sz = style().size || defaultSize(kind);
     const a: Ann = { id: annSeq++, kind, start: t, end, ...r, color: kind === 'blur' ? '#000000' : style().color, size: sz, text: kind === 'text' ? 'Text' : '' };
@@ -270,12 +304,15 @@ export function createEditor(path: string) {
 
   const outLength = () => keptLength(doc().segs) / (doc().speed || 1);
 
-  return {
+  const api = {
     path, player, st, ready, dur, fps, frame, hist, doc, edited, W, H, view,
     tool, setTool, sel, setSel, placing, setPlacing, editingText, setEditingText, style, setStyle, scrubbing, setScrubbing, cropDrag, setCropDrag,
-    pos, playing, seek, togglePlay, step, split, setIn, setOut, removeSeg, restoreGap, deleteSel,
+    pos, opos, clipIdx, clips, total, playing, seek, togglePlay, step, split, setIn, setOut, removeSeg, moveClip, duplicate, restoreGap, deleteSel,
     rotate, setAspect, resetCrop, commit, live,
     newAnn, addAnn, annById, patchAnn, selAnn, visibleAt, defaultSize, outLength, lastEnd, firstStart,
   };
+  // Dev builds: reachable from DevTools (and the timeline tests).
+  if (import.meta.env.DEV) (window as unknown as { __vx?: unknown }).__vx = api;
+  return api;
 }
 export type Editor = ReturnType<typeof createEditor>;

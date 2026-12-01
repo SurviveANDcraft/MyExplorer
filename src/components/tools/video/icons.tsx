@@ -32,6 +32,7 @@ const VX = {
   film: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/>' + p('M7.5 5v14M16.5 5v14M3.5 9.5h4M3.5 14.5h4M16.5 9.5h4M16.5 14.5h4'),
   zoomIn: '<circle cx="11" cy="11" r="6.5"/>' + p('M20 20l-4.2-4.2M8.5 11h5M11 8.5v5'),
   zoomOut: '<circle cx="11" cy="11" r="6.5"/>' + p('M20 20l-4.2-4.2M8.5 11h5'),
+  fit: p('M4 5v14M20 5v14M7.5 12h9M10.5 9l-3 3 3 3M13.5 9l3 3-3 3'),
   folder: p('M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2h7.4a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z'),
   bolt: p('M13 3.5L5.5 13.5h6l-1 7 8-10.5h-6z'),
   alert: p('M10.3 4.8a2 2 0 0 1 3.4 0l7.2 12.5a2 2 0 0 1-1.7 3H4.8a2 2 0 0 1-1.7-3zM12 10v4') + '<circle cx="12" cy="17" r="1.1" fill="currentColor" stroke="none"/>',

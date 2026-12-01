@@ -65,8 +65,10 @@ fn spread_order(n: usize) -> Vec<usize> {
     out
 }
 
-/// Thumbnail `i` of `count` shows the keyframe near the middle of slot i.
-pub fn request(req: u64, path: String, count: usize, height: u32, dur: f64, first: usize, last: usize) -> AppResult<()> {
+/// Thumbnail `i` of `count` shows the keyframe near the middle of slot i. `only`: just these
+/// slots (the timeline's visible clips), instead of first..=last.
+#[allow(clippy::too_many_arguments)]
+pub fn request(req: u64, path: String, count: usize, height: u32, dur: f64, first: usize, last: usize, only: Option<Vec<usize>>) -> AppResult<()> {
     if crate::fs::attributes(&path).is_some_and(is_cloud_attrs) {
         return Err(AppError::unsupported("Online-only file"));
     }
@@ -81,7 +83,14 @@ pub fn request(req: u64, path: String, count: usize, height: u32, dur: f64, firs
     let mut todo = VecDeque::new();
     let last = last.min(count - 1);
     let span = last.saturating_sub(first) + 1;
-    for i in spread_order(span).into_iter().map(|i| i + first) {
+    let slots: Vec<usize> = match only {
+        Some(list) => {
+            let list: Vec<usize> = list.into_iter().filter(|&i| i < count).collect();
+            spread_order(list.len()).into_iter().map(|k| list[k]).collect()
+        }
+        None => spread_order(span).into_iter().map(|i| i + first).collect(),
+    };
+    for i in slots {
         let f = dir.join(format!("{count}-{height}-{i}.jpg"));
         if f.is_file() {
             emit("vedit:thumb", Thumb { req, i, path: f.to_string_lossy().into_owned() });

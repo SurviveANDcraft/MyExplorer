@@ -144,7 +144,7 @@ fn keyframe_ts(path: &str, t: f64) -> AppResult<(f64, f64)> {
 
 // ── Export ──────────────────────────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Overlay {
     /// PNG, base64, already at output scale.
@@ -156,7 +156,7 @@ pub struct Overlay {
     pub end: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Blur {
     /// Output pixels.
@@ -168,12 +168,12 @@ pub struct Blur {
     pub end: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Spec {
     pub job: u64,
     pub src: String,
-    /// Kept parts, source seconds, sorted and non-overlapping.
+    /// The timeline's clips, source seconds, in play order (any order; footage may repeat).
     pub segments: Vec<[f64; 2]>,
     pub lossless: bool,
     /// Extra clockwise rotation: 0, 90, 180, 270.
@@ -190,6 +190,26 @@ pub struct Spec {
     pub bitrate: u64,
     pub overlays: Vec<Overlay>,
     pub blurs: Vec<Blur>,
+    /// "gif": an animated GIF at width × height and `gif_fps`, instead of an MP4.
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub gif_fps: Option<f64>,
+    /// Re-encode so the file ends up no larger than this (bytes); `bitrate` is the first try.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    /// Audio bits per second for re-encodes (default 192k).
+    #[serde(default)]
+    pub audio_bitrate: Option<u32>,
+    /// Encode into a temporary file and return that (size estimates); never saved.
+    #[serde(skip)]
+    pub sample: bool,
+}
+
+impl Spec {
+    fn is_gif(&self) -> bool {
+        self.format.as_deref() == Some("gif")
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -400,7 +420,7 @@ fn graph(s: &Spec, enc: &str) -> (String, bool) {
 }
 
 fn encoder_args(enc: &str, bitrate: u64) -> Vec<String> {
-    let b = bitrate.max(500_000);
+    let b = bitrate.max(100_000);
     let (bs, max, buf) = (b.to_string(), (b * 3 / 2).to_string(), (b * 2).to_string());
     let v: Vec<&str> = match enc {
         "h264_nvenc" => vec!["-preset", "p5", "-tune", "hq", "-rc", "vbr", "-b:v", &bs, "-maxrate", &max, "-bufsize", &buf, "-spatial-aq", "1"],
@@ -418,7 +438,40 @@ fn encoder_args(enc: &str, bitrate: u64) -> Vec<String> {
     out
 }
 
+/// Export the timeline. With a size limit, a file that came out too big is encoded again at a
+/// bitrate scaled by the overshoot (hardware encoders only roughly hit an average bitrate).
 pub fn export(s: Spec) -> AppResult<String> {
+    let Some(cap) = s.max_bytes.filter(|_| !s.lossless && !s.is_gif() && !s.sample) else { return export_once(s) };
+    let total: f64 = s.segments.iter().map(|[a, b]| b - a).sum::<f64>() / s.speed.max(0.01);
+    let audio_bytes = if s.audio && !s.mute { s.audio_bitrate.unwrap_or(192_000) as f64 * total / 8.0 } else { 0.0 };
+    let mut s = s;
+    for attempt in 0..4 {
+        let path = export_once(s.clone())?;
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if size <= cap {
+            return Ok(path);
+        }
+        let _ = std::fs::remove_file(&path);
+        if attempt == 3 {
+            break;
+        }
+        let video_now = (size as f64 - audio_bytes).max(1.0);
+        let video_want = (cap as f64 * 0.96 - audio_bytes).max(cap as f64 * 0.2);
+        s.bitrate = ((s.bitrate as f64) * video_want / video_now).max(50_000.0) as u64;
+    }
+    Err(AppError::io("Couldn't get the video under the size limit. Pick a larger size or a shorter part."))
+}
+
+/// Encode a short sample (the spec's segments) into a temporary file and return its size.
+pub fn sample_size(mut s: Spec) -> AppResult<u64> {
+    s.sample = true;
+    let path = export_once(s)?;
+    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&path);
+    Ok(size)
+}
+
+fn export_once(s: Spec) -> AppResult<String> {
     if crate::fs::attributes(&s.src).is_some_and(is_cloud_attrs) {
         return Err(AppError::unsupported("Online-only file"));
     }
@@ -428,11 +481,12 @@ pub fn export(s: Spec) -> AppResult<String> {
     let job = s.job;
     CANCELLED.lock().remove(&job);
     let src_ext = Path::new(&s.src).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let ext = if s.lossless && !src_ext.is_empty() { src_ext.as_str() } else { "mp4" };
+    let gif = s.is_gif();
+    let ext = if gif { "gif" } else if s.lossless && !src_ext.is_empty() { src_ext.as_str() } else { "mp4" };
     let final_path = output_name(&s.src, ext);
     let dir = final_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let temp = std::env::temp_dir();
-    let tmp_out = if same_volume(&temp, &dir) {
+    let tmp_out = if s.sample || same_volume(&temp, &dir) {
         temp.join(format!("mx-vedit-{}-{job}.{ext}", std::process::id()))
     } else {
         dir.join(format!(".{}.mxpart", final_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
@@ -542,6 +596,27 @@ pub fn export(s: Spec) -> AppResult<String> {
             c.args(["-movflags", "+faststart"]);
         }
         c.args(["-f", fmt_for(ext)]).arg(&tmp_out);
+    } else if gif {
+        for [a, b] in &s.segments {
+            if *a > q {
+                c.args(["-ss", &format!("{:.6}", a - q)]);
+            }
+            c.args(["-to", &format!("{:.6}", b - q), "-i", &s.src]);
+        }
+        for (j, o) in s.overlays.iter().enumerate() {
+            let f = work.join(format!("o{j}.png"));
+            std::fs::write(&f, b64decode(&o.png))?;
+            c.arg("-i").arg(&f);
+        }
+        let mut gs = s.clone();
+        gs.audio = false;
+        let (g, _) = graph(&gs, "gif");
+        // One palette for the whole clip, made from what's actually in it; error-diffusion
+        // dithering, and only changed rectangles re-dithered (smaller, no shimmering).
+        let gf = s.gif_fps.unwrap_or(15.0).clamp(5.0, 30.0);
+        let tail = format!("fps={gf:.3},split[gs0][gs1];[gs0]palettegen=max_colors=256[gp];[gs1][gp]paletteuse=dither=sierra2_4a:diff_mode=rectangle[vout]");
+        let g = g.replacen("format=yuv420p[vout]", &tail, 1);
+        c.args(["-filter_complex", &g, "-map", "[vout]", "-an", "-t", &format!("{total:.6}"), "-loop", "0", "-f", "gif"]).arg(&tmp_out);
     } else {
         let eng = engine();
         if !eng.available {
@@ -562,13 +637,23 @@ pub fn export(s: Spec) -> AppResult<String> {
         let (g, audio) = graph(&s, &eng.encoder);
         c.args(["-filter_complex", &g, "-map", "[vout]"]);
         if audio {
-            c.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]);
+            c.args(["-map", "[aout]", "-c:a", "aac", "-b:a", &s.audio_bitrate.unwrap_or(192_000).to_string()]);
         } else {
             c.arg("-an");
         }
         // The exact edited length: the last frame keeps its source duration otherwise.
         c.args(["-r", &format!("{fps:.6}"), "-t", &format!("{total:.6}")]);
-        c.args(encoder_args(&eng.encoder, s.bitrate));
+        let mut ea = encoder_args(&eng.encoder, s.bitrate);
+        if s.max_bytes.is_some() {
+            // A size limit: cap the peaks at the average so the file can't run over.
+            if let Some(i) = ea.iter().position(|x| x == "-maxrate") {
+                ea[i + 1] = s.bitrate.max(100_000).to_string();
+            }
+            if let Some(i) = ea.iter().position(|x| x == "pc_vbr") {
+                ea[i] = "cbr".into();
+            }
+        }
+        c.args(ea);
         c.args(["-map_metadata", "0", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4"]).arg(&tmp_out);
     }
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -641,6 +726,10 @@ pub fn export(s: Spec) -> AppResult<String> {
             let msg = e.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("The export engine stopped unexpectedly").trim().to_string();
             return Err(AppError::io(format!("Export failed: {msg}")));
         }
+    }
+    if s.sample {
+        cleanup(false);
+        return Ok(tmp_out.to_string_lossy().into_owned());
     }
     // Pick the name again: something may have taken it meanwhile.
     let final_path = if final_path.exists() { output_name(&s.src, ext) } else { final_path };

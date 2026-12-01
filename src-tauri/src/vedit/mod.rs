@@ -54,10 +54,16 @@ pub fn vedit_set(id: u32, name: String, value: String) -> AppResult<()> {
     player::set_prop(id, &name, &value)
 }
 
-/// Removed ranges [a, b) (source seconds) that playback jumps over, and where it stops.
+/// The timeline: clips as source ranges [a, b) in play order, and the clip the playhead is in.
 #[tauri::command]
-pub fn vedit_skips(id: u32, gaps: Vec<[f64; 2]>, end: f64) -> AppResult<()> {
-    player::set_skips(id, gaps.into_iter().map(|[a, b]| (a, b)).collect(), end)
+pub fn vedit_ranges(id: u32, ranges: Vec<[f64; 2]>, clip: usize) -> AppResult<()> {
+    player::set_ranges(id, ranges.into_iter().map(|[a, b]| (a, b)).collect(), clip)
+}
+
+/// Seek to source time `t` within timeline clip `clip`.
+#[tauri::command]
+pub fn vedit_goto(id: u32, clip: usize, t: f64, exact: bool) -> AppResult<()> {
+    player::goto(id, clip, t, exact)
 }
 
 #[tauri::command]
@@ -67,8 +73,8 @@ pub fn vedit_close(id: u32) {
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn vedit_thumbs(req: u64, path: String, count: usize, height: u32, dur: f64, first: usize, last: usize) -> AppResult<()> {
-    thumbs::request(req, path, count, height, dur, first, last)
+pub fn vedit_thumbs(req: u64, path: String, count: usize, height: u32, dur: f64, first: usize, last: usize, only: Option<Vec<usize>>) -> AppResult<()> {
+    thumbs::request(req, path, count, height, dur, first, last, only)
 }
 
 #[tauri::command]
@@ -88,9 +94,13 @@ pub async fn vedit_keyframes(path: String, times: Vec<f64>) -> AppResult<Vec<f64
 
 /// Where an export would be saved (the name may still change if it gets taken meanwhile).
 #[tauri::command]
-pub fn vedit_output_name(path: String, lossless: bool) -> String {
-    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let ext = if lossless && !ext.is_empty() { ext } else { "mp4".into() };
+pub fn vedit_output_name(path: String, lossless: bool, ext: Option<String>) -> String {
+    let src_ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = match ext {
+        Some(e) if e == "gif" => e,
+        _ if lossless && !src_ext.is_empty() => src_ext,
+        _ => "mp4".into(),
+    };
     export::output_name(&path, &ext).to_string_lossy().into_owned()
 }
 
@@ -102,6 +112,12 @@ pub async fn vedit_export(spec: export::Spec) -> AppResult<String> {
 #[tauri::command]
 pub fn vedit_cancel(job: u64) {
     export::cancel(job)
+}
+
+/// Encode a short sample of the timeline and return its size in bytes (export estimates).
+#[tauri::command]
+pub async fn vedit_sample_size(spec: export::Spec) -> AppResult<u64> {
+    blocking(move || export::sample_size(spec)).await
 }
 
 /// Windows' own Open dialog, filtered to videos, modal to the main window.

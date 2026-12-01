@@ -1,13 +1,14 @@
-// Export: where it goes, how (lossless copy or re-encode), size and quality, then progress.
+// Export: where it goes, how (lossless copy or re-encode, or a GIF), size and quality, then progress.
 import { createEffect, createMemo, createResource, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from 'solid-js';
 import { invoke, listen } from '../../../ipc/invoke';
 import type { VideoExportSpec } from '../../../ipc/types';
 import { baseName, fmtSize, parentOf } from '../../../lib/fs';
 import { popIn } from '../../../lib/motion';
 import type { Editor } from './editor';
-import { even, fmtTime, keptLength, OutSize, Quality } from './model';
+import { even, fmtTime, keptLength, OutSize, Quality, Seg } from './model';
 import { annPng } from './render';
 import { VxIcon } from './icons';
+import { GIF_FPS, GIF_MAX_SECONDS, GIF_WIDTHS, gifDims, LIMITS, sizePlan } from './exportPlan';
 
 const QUALITY: { key: Quality; label: string; bpp: number; tip: string }[] = [
   { key: 'best', label: 'Best', bpp: 0.16, tip: 'Highest quality, larger file' },
@@ -20,6 +21,14 @@ const SIZES: { key: OutSize; label: string; short: number }[] = [
 
 type Phase = { k: 'setup' } | { k: 'running'; frac: number; eta: number; finishing: boolean } | { k: 'done'; path: string; ms: number } | { k: 'error'; msg: string };
 
+// Export choices that aren't part of the edit: remembered for the session.
+const [format, setFormat] = createSignal<'video' | 'gif'>('video');
+/** File size limit in MB (0 = none). */
+const [limitMb, setLimitMb] = createSignal(0);
+const [customMb, setCustomMb] = createSignal(100);
+const [gifW, setGifW] = createSignal(480);
+const [gifFps, setGifFps] = createSignal(15);
+
 export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path: string) => void; onShow: (path: string) => void }) {
   const ed = p.ed;
   let panel!: HTMLDivElement;
@@ -30,6 +39,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   const [note, setNote] = createSignal<string | null>(null);
 
   const d = () => ed.doc();
+  const gif = () => format() === 'gif';
   const base = () => { const c = d().crop; return c ? { w: c.w, h: c.h } : { w: ed.W(), h: ed.H() }; };
   const dims = (o: OutSize = d().outSize) => {
     const b = base();
@@ -41,8 +51,9 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   const sizeChoices = () => SIZES.filter((s) => s.short < Math.min(base().w, base().h) - 8);
 
   // Only cuts (and maybe muting) → a stream copy is possible, if every cut is on a keyframe
-  // (a part may start on one, and end where the next one begins; the video's own ends are free).
-  const trimOnly = () => !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original';
+  // (each clip starts on one, and ends where one begins; the video's own ends are free). Clips
+  // are cut one by one and joined, so their order on the timeline doesn't matter.
+  const trimOnly = () => !gif() && !d().crop && d().rotate === 0 && d().anns.length === 0 && d().speed === 1 && d().outSize === 'original';
   const cuts = createMemo(() => {
     const out: { seg: number; end: boolean; t: number }[] = [];
     const last = ed.dur() - ed.frame() * 0.5;
@@ -66,7 +77,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   };
   const losslessOk = () => trimOnly() && kf.state === 'ready' && offKey()?.length === 0;
   const [mode, setMode] = createSignal<'lossless' | 'exact'>('exact');
-  createEffect(on(losslessOk, (ok) => setMode(ok ? 'lossless' : 'exact')));
+  createEffect(on(losslessOk, (ok) => setMode(ok && !limitMb() ? 'lossless' : 'exact')));
   const lossless = () => mode() === 'lossless' && losslessOk();
 
   /** Move every cut start back to its keyframe (one undo step), unlocking the lossless path. */
@@ -79,27 +90,80 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
       const s = segs[c.seg];
       const key = k[i];
       if (!c.end) {
-        const lo = c.seg > 0 ? segs[c.seg - 1].b : 0;
+        // Don't reach into the footage of the clip before it, if that one shows what comes just before.
+        const prev = segs[c.seg - 1];
+        const lo = prev && prev.b <= s.a + 1e-6 ? prev.b : 0;
         if (key >= lo - 1e-6) s.a = key;
       } else if (key > s.a + f * 0.5) s.b = key;
     });
     ed.commit({ segs: segs.filter((s) => s.b - s.a > f * 0.5) });
   };
 
-  const [outName] = createResource(() => [lossless(), ed.path] as const, ([l]) => invoke('vedit_output_name', { path: ed.path, lossless: l }).catch(() => ''));
-  const outLen = () => keptLength(d().segs) / (d().speed || 1);
+  // ── What gets exported ─────────────────────────────────────────────────────
+  /** A GIF of just the selected clip, when one is selected. */
+  const [onlySel, setOnlySel] = createSignal(false);
+  const selSeg = (): Seg | null => { const s = ed.sel(); return s?.kind === 'seg' ? d().segs[s.i] ?? null : null; };
+  const segments = (): Seg[] => (gif() && onlySel() && selSeg() ? [selSeg()!] : d().segs);
+  const outLen = () => keptLength(segments()) / (d().speed || 1);
+
+  const [outName] = createResource(() => [lossless(), gif(), ed.path] as const, ([l, g]) =>
+    invoke('vedit_output_name', { path: ed.path, lossless: l, ext: g ? 'gif' : undefined }).catch(() => ''));
   const audio = () => !!ed.st()?.audio && !d().mute;
-  const bitrate = () => {
-    const o = dims(), fps = ed.fps();
-    const target = QUALITY.find((q) => q.key === d().quality)!.bpp * o.w * o.h * fps;
+  const qualityBitrate = (o: { w: number; h: number }, q: Quality) => {
+    const fps = ed.fps();
+    const target = QUALITY.find((x) => x.key === q)!.bpp * o.w * o.h * fps;
     // Never spend far more bits per pixel than the source had: it can't add detail.
     const src = srcSize() ?? 0;
     const srcBpp = src && ed.dur() ? (src * 8) / ed.dur() / Math.max(1, ed.W() * ed.H() * fps) : 1;
     const cap = Math.max(srcBpp * 1.6, 0.045) * o.w * o.h * fps;
     return Math.round(Math.max(1_000_000, Math.min(target, cap, 150_000_000)));
   };
+  const limitBytes = () => (limitMb() > 0 ? limitMb() * 1_000_000 : 0);
+  /** With a size limit: the bitrate, audio and (only if needed) a smaller picture that fit it. */
+  const plan = createMemo(() => {
+    const L = limitBytes();
+    if (!L || lossless() || gif()) return null;
+    return sizePlan({ bytes: L, seconds: outLen(), fps: ed.fps(), audio: audio(), dims: dims(), base: base(), bestBitrate: (o) => qualityBitrate(o, 'best') });
+  });
+  const outDims = () => (gif() ? gifDims(base(), gifW()) : plan()?.dims ?? dims());
+  const bitrate = () => plan()?.video ?? qualityBitrate(dims(), d().quality);
+  const audioBitrate = () => plan()?.audio ?? 192_000;
+
+  // GIF size: encode two seconds from the middle with the chosen settings and scale up.
+  const gifTooLong = () => outLen() > GIF_MAX_SECONDS;
+  const sampleSpan = (): Seg[] => {
+    const segs = segments(), len = keptLength(segs), want = Math.min(2, len);
+    let from = Math.max(0, len / 2 - want / 2), left = want;
+    const out: Seg[] = [];
+    for (const s of segs) {
+      const l = s.b - s.a;
+      if (from >= l) { from -= l; continue; }
+      const a = s.a + from, b = Math.min(s.b, a + left);
+      out.push({ a, b });
+      left -= b - a; from = 0;
+      if (left <= 1e-6) break;
+    }
+    return out;
+  };
+  const [gifEst] = createResource(
+    () => (gif() && phase().k === 'setup' && !gifTooLong() && outLen() > 0 ? `${gifW()}|${gifFps()}|${JSON.stringify(segments())}|${d().anns.length}|${d().speed}` : null),
+    async () => {
+      await new Promise((r) => setTimeout(r, 250));
+      const sample = sampleSpan();
+      const sl = keptLength(sample) / (d().speed || 1);
+      if (!sl) return null;
+      try {
+        const spec = buildSpec(sample, gifDims(base(), gifW()), true);
+        const bytes = await invoke('vedit_sample_size', { spec });
+        return (bytes * outLen()) / sl;
+      } catch { return null; }
+    },
+  );
+
   const estimate = () => {
+    if (gif()) return gifEst() ?? null;
     if (lossless()) { const s = srcSize() ?? 0; return ed.dur() ? (s * keptLength(d().segs)) / ed.dur() : 0; }
+    if (plan()) return Math.min(limitBytes(), ((plan()!.video + (audio() ? plan()!.audio : 0)) * outLen()) / 8 * 1.01);
     return ((bitrate() + (audio() ? 192_000 : 0)) * outLen()) / 8 * 1.01;
   };
 
@@ -112,8 +176,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
   });
   onCleanup(() => { off.then((f) => f()).catch(() => {}); if (phase().k === 'running') invoke('vedit_cancel', { job }).catch(() => {}); });
 
-  async function run() {
-    const o = dims();
+  function buildSpec(segs: Seg[], o: { w: number; h: number }, sample = false): VideoExportSpec {
     const c = d().crop;
     const ox = c?.x ?? 0, oy = c?.y ?? 0;
     const s = o.w / base().w;
@@ -128,12 +191,20 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
         if (png) overlays.push({ ...png, start: a.start, end: a.end });
       }
     }
-    job = Date.now();
-    const spec: VideoExportSpec = {
-      job, src: ed.path, segments: d().segs.map((x) => [x.a, x.b] as [number, number]), lossless: lossless(),
+    const L = limitBytes();
+    return {
+      job: sample ? Math.floor(Math.random() * 1e12) + 1 : job, src: ed.path, segments: segs.map((x) => [x.a, x.b] as [number, number]), lossless: !gif() && lossless(),
       rotate: d().rotate, crop: c ? [Math.round(c.x), Math.round(c.y), Math.round(c.w), Math.round(c.h)] : null,
       width: o.w, height: o.h, mute: d().mute, audio: !!ed.st()?.audio, speed: d().speed, fps: ed.fps(), bitrate: bitrate(), overlays, blurs,
+      ...(gif() ? { format: 'gif' as const, gifFps: Math.min(gifFps(), Math.round(ed.fps())) } : {}),
+      ...(!gif() && !lossless() && L ? { maxBytes: L, audioBitrate: audioBitrate() } : {}),
     };
+  }
+
+  async function run() {
+    if (gif() && gifTooLong()) return;
+    job = Date.now();
+    const spec = buildSpec(segments(), outDims());
     if (ed.playing()) ed.player.ctl('pause');
     setNote(null);
     setPhase({ k: 'running', frac: 0, eta: -1, finishing: false });
@@ -159,6 +230,15 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
 
   const fmtEta = (s: number) => (s < 0 ? 'Estimating time left…' : s < 1.5 ? 'Almost done…' : s < 60 ? `About ${Math.ceil(s)} s left` : `About ${Math.round(s / 60)} min left`);
   const dirName = () => baseName(parentOf(ed.path) ?? '');
+  const gifWidths = () => GIF_WIDTHS.filter((w) => w <= Math.max(GIF_WIDTHS[0], base().w));
+  const gifRates = () => GIF_FPS.filter((f) => f <= Math.max(GIF_FPS[0], Math.round(ed.fps())));
+  const canExport = () => (gif() ? !gifTooLong() : lossless() || !engine() || engine()!.available);
+  const sizeText = () => {
+    const e = estimate();
+    if (gif() && gifEst.loading) return 'Estimating…';
+    if (e == null) return '—';
+    return `${plan() ? '≤ ' : '≈ '}${fmtSize(Math.max(0, Math.round(e)))}`;
+  };
 
   return (
     <div class="vx-sheet-scrim" onPointerDown={(e) => { if (e.target === e.currentTarget && phase().k !== 'running') p.onClose(); }}>
@@ -171,10 +251,22 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 Saves <b>{outName() ? baseName(outName()!) : '…'}</b> next to the original in {dirName()}. The original isn't changed.
               </div>
             </div>
+            <div class="vx-row vx-row-inline">
+              <div class="seg" role="radiogroup" aria-label="Format">
+                <button classList={{ on: !gif() }} onClick={() => setFormat('video')} role="radio" aria-checked={!gif()}>Video</button>
+                <button classList={{ on: gif() }} onClick={() => setFormat('gif')} role="radio" aria-checked={gif()} data-tip="An animated GIF, for short clips">GIF</button>
+              </div>
+              <Show when={gif() && selSeg() && d().segs.length > 1}>
+                <div class="seg" role="radiogroup" aria-label="Part">
+                  <button classList={{ on: !onlySel() }} onClick={() => setOnlySel(false)}>Whole video</button>
+                  <button classList={{ on: onlySel() }} onClick={() => setOnlySel(true)}>Selected clip</button>
+                </div>
+              </Show>
+            </div>
             <Show when={trimOnly()}>
               <div class="vx-row">
                 <div class="vx-modes">
-                  <button class="vx-mode" classList={{ on: lossless() }} disabled={!losslessOk()} onClick={() => setMode('lossless')}>
+                  <button class="vx-mode" classList={{ on: lossless() }} disabled={!losslessOk()} onClick={() => { setLimitMb(0); setMode('lossless'); }}>
                     <VxIcon name="bolt" size={18} />
                     <span><b>Fast, lossless</b><small>Copies the original video. Done in seconds.</small></span>
                   </button>
@@ -197,7 +289,7 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 <Show when={kf() === null}><div class="vx-hint">Couldn't check the keyframes, so the video will be re-encoded.</div></Show>
               </div>
             </Show>
-            <Show when={!lossless()}>
+            <Show when={!gif() && !lossless()}>
               <div class="vx-row">
                 <div class="vx-label">Size</div>
                 <div class="vx-chips">
@@ -215,28 +307,77 @@ export function ExportSheet(p: { ed: Editor; onClose: () => void; onDone: (path:
                 </div>
               </div>
               <div class="vx-row">
-                <div class="vx-label">Quality</div>
-                <div class="seg">
-                  <For each={QUALITY}>{(q) => <button classList={{ on: d().quality === q.key }} data-tip={q.tip} onClick={() => ed.commit({ quality: q.key })}>{q.label}</button>}</For>
+                <div class="vx-label">File size limit</div>
+                <div class="vx-chips">
+                  <button class="chip" classList={{ on: !limitMb() }} onClick={() => setLimitMb(0)}>None</button>
+                  <For each={LIMITS}>{(mb) => <button class="chip" classList={{ on: limitMb() === mb }} onClick={() => setLimitMb(mb)}>{mb} MB</button>}</For>
+                  <button class="chip" classList={{ on: limitMb() > 0 && !LIMITS.includes(limitMb()) }} onClick={() => setLimitMb(customMb())}>Custom</button>
+                  <Show when={limitMb() > 0 && !LIMITS.includes(limitMb())}>
+                    <span class="vx-dims num">
+                      <input class="vx-num" type="number" min="1" max="100000" step="1" value={limitMb()} aria-label="Limit in MB"
+                        onChange={(e) => { const v = Math.max(1, Math.min(100000, Math.round(Number(e.currentTarget.value) || 100))); setCustomMb(v); setLimitMb(v); }} />
+                      <span>MB</span>
+                    </span>
+                  </Show>
+                </div>
+                <Show when={plan()}>{(pl) => (
+                  <Show when={pl().verdict !== 'good' || pl().scaled}>
+                    <div class="vx-hint" classList={{ warn: pl().verdict === 'poor' }}>
+                      <Switch>
+                        <Match when={pl().verdict === 'poor'}>
+                          {limitMb()} MB is too small for {fmtTime(outLen(), false)} of video to look acceptable, even at {pl().dims.w} × {pl().dims.h}. Shorten it or allow a larger file.
+                        </Match>
+                        <Match when={pl().verdict === 'low'}>
+                          Fits at {pl().dims.w} × {pl().dims.h}, with visibly reduced quality.
+                        </Match>
+                        <Match when={pl().scaled}>Made {pl().dims.w} × {pl().dims.h} so it fits in {limitMb()} MB and stays sharp.</Match>
+                      </Switch>
+                    </div>
+                  </Show>
+                )}</Show>
+              </div>
+              <Show when={!plan()}>
+                <div class="vx-row">
+                  <div class="vx-label">Quality</div>
+                  <div class="seg">
+                    <For each={QUALITY}>{(q) => <button classList={{ on: d().quality === q.key }} data-tip={q.tip} onClick={() => ed.commit({ quality: q.key })}>{q.label}</button>}</For>
+                  </div>
+                </div>
+              </Show>
+            </Show>
+            <Show when={gif()}>
+              <div class="vx-row">
+                <div class="vx-label">Width</div>
+                <div class="vx-chips">
+                  <For each={gifWidths()}>{(w) => <button class="chip" classList={{ on: gifW() === w }} onClick={() => setGifW(w)}>{w} px</button>}</For>
                 </div>
               </div>
+              <div class="vx-row">
+                <div class="vx-label">Frame rate</div>
+                <div class="seg">
+                  <For each={gifRates()}>{(f) => <button classList={{ on: gifFps() === f }} onClick={() => setGifFps(f)}>{f} fps</button>}</For>
+                </div>
+              </div>
+              <Show when={gifTooLong()}>
+                <div class="vx-hint warn">GIFs are for short clips, up to {GIF_MAX_SECONDS} s. This is {fmtTime(outLen(), false)}: shorten it{d().segs.length > 1 ? ', pick one clip' : ''}, or export a video.</div>
+              </Show>
             </Show>
             <div class="vx-summary">
               <div><span class="vx-label">Length</span><b class="num">{fmtTime(outLen(), true, outLen() >= 3600)}</b></div>
-              <div><span class="vx-label">Picture</span><b class="num">{lossless() ? `${even(ed.W())} × ${even(ed.H())}` : `${dims().w} × ${dims().h}`}</b></div>
-              <div><span class="vx-label">File size</span><b class="num">≈ {fmtSize(Math.max(0, Math.round(estimate())))}</b></div>
-              <div><span class="vx-label">Audio</span><b>{ed.st()?.audio ? (d().mute ? 'Removed' : lossless() ? 'Original' : 'AAC 192 kbps') : 'None'}</b></div>
+              <div><span class="vx-label">Picture</span><b class="num">{lossless() ? `${even(ed.W())} × ${even(ed.H())}` : `${outDims().w} × ${outDims().h}`}</b></div>
+              <div><span class="vx-label">File size</span><b class="num">{sizeText()}</b></div>
+              <div><span class="vx-label">{gif() ? 'Frame rate' : 'Audio'}</span><b>{gif() ? `${Math.min(gifFps(), Math.round(ed.fps()))} fps` : ed.st()?.audio ? (d().mute ? 'Removed' : lossless() ? 'Original' : `AAC ${Math.round(audioBitrate() / 1000)} kbps`) : 'None'}</b></div>
             </div>
             <Show when={phase().k === 'error'}><div class="vx-hint err"><VxIcon name="alert" size={14} />{(phase() as { msg: string }).msg}</div></Show>
             <Show when={note()}><div class="vx-hint">{note()}</div></Show>
-            <Show when={!lossless() && engine() && !engine()!.available}>
+            <Show when={!gif() && !lossless() && engine() && !engine()!.available}>
               <div class="vx-hint err"><VxIcon name="alert" size={14} />No video encoder is available on this PC, so re-encoding isn't possible.</div>
             </Show>
             <div class="vx-sheet-foot">
-              <Show when={!lossless() && engine()?.available}><span class="vx-foot-note">{engine()!.hardware ? 'Hardware encoding' : 'Software encoding'} · {engine()!.label}</span></Show>
+              <Show when={!gif() && !lossless() && engine()?.available}><span class="vx-foot-note">{engine()!.hardware ? 'Hardware encoding' : 'Software encoding'} · {engine()!.label}</span></Show>
               <span class="flex" />
               <button class="btn btn-text btn-outline" onClick={p.onClose}>Cancel</button>
-              <button class="btn btn-text vx-primary" disabled={!lossless() && !!engine() && !engine()!.available} onClick={run}>
+              <button class="btn btn-text vx-primary" disabled={!canExport()} onClick={run}>
                 <VxIcon name="export" size={15} />Export
               </button>
             </div>
