@@ -11,18 +11,25 @@ import './inspector.css';
 const KIND_LABEL: Record<Ann['kind'], string> = { rect: 'Box', arrow: 'Arrow', text: 'Text', blur: 'Redact' };
 
 // ── Controls ─────────────────────────────────────────────────────────────────
-/** Slider: drag previews live, release is one undo step; double-click resets. */
+/** Slider: drag previews live, release is one undo step; double-click resets. With `snap` (default for
+ *  centred sliders) a drag that passes near the neutral `def` sticks to it; arrow keys still step freely. */
 function Slider(p: {
   ed: Editor; label: string; value: number; min: number; max: number; step?: number; def: number;
-  set: (v: number, live: boolean) => void; fmt?: (v: number) => string; center?: boolean;
+  set: (v: number, live: boolean) => void; fmt?: (v: number) => string; center?: boolean; snap?: boolean;
 }) {
-  let dragging = false;
-  const fill = () => {
-    const f = (v: number) => ((v - p.min) / (p.max - p.min)) * 100;
-    return p.center ? [Math.min(f(0), f(p.value)), Math.max(f(0), f(p.value))] : [0, f(p.value)];
-  };
+  let dragging = false, held = false;
+  const pct = (v: number) => ((v - p.min) / (p.max - p.min)) * 100;
+  const snaps = () => (p.snap ?? !!p.center) && p.def > p.min && p.def < p.max;
+  const fill = () => p.center ? [Math.min(pct(0), pct(p.value)), Math.max(pct(0), pct(p.value))] : [0, pct(p.value)];
   const start = () => { if (!dragging) { dragging = true; p.ed.hist.begin(); } };
-  const end = () => { if (dragging) { dragging = false; p.ed.hist.end(); } };
+  const end = () => { held = false; if (dragging) { dragging = false; p.ed.hist.end(); } };
+  const input = (el: HTMLInputElement) => {
+    start();
+    let v = +el.value;
+    // Magnetic zone of 2.5% of the range, only under the pointer: the value lands exactly on neutral.
+    if (held && snaps() && v !== p.def && Math.abs(v - p.def) <= (p.max - p.min) * 0.025) { v = p.def; el.value = String(v); }
+    p.set(v, true);
+  };
   onCleanup(end);
   return (
     <label class="vxi-slider" classList={{ changed: Math.abs(p.value - p.def) > 1e-9 }} onDblClick={(e) => { e.preventDefault(); end(); p.set(p.def, false); }}
@@ -31,9 +38,13 @@ function Slider(p: {
         <span class="vxi-label">{p.label}</span>
         <span class="vxi-val num">{p.fmt ? p.fmt(p.value) : Math.round(p.value)}</span>
       </span>
-      <input type="range" min={p.min} max={p.max} step={p.step ?? 1} value={p.value}
-        style={{ '--a': `${fill()[0]}%`, '--b': `${fill()[1]}%` }}
-        onPointerDown={start} onInput={(e) => { start(); p.set(+e.currentTarget.value, true); }} onChange={end} onPointerUp={(e) => { end(); e.currentTarget.blur(); }} onKeyUp={end} />
+      <span class="vxi-track">
+        <Show when={snaps()}><span class="vxi-tick" style={{ '--p': pct(p.def) / 100 }} /></Show>
+        <input type="range" min={p.min} max={p.max} step={p.step ?? 1} value={p.value}
+          style={{ '--a': `${fill()[0]}%`, '--b': `${fill()[1]}%` }}
+          onPointerDown={() => { held = true; start(); }} onInput={(e) => input(e.currentTarget)} onChange={end}
+          onPointerUp={(e) => { end(); e.currentTarget.blur(); }} onKeyUp={end} />
+      </span>
     </label>
   );
 }
@@ -271,7 +282,7 @@ function VideoProps(p: { ed: Editor; onSaveFrame: () => void }) {
       <div class="vxi-head">
         <span class="vxi-title">Video</span>
         <span class="flex" />
-        <button class="vx-icon-btn" onClick={p.onSaveFrame} data-tip="Save this frame as an image" aria-label="Save frame"><VxIcon name="camera" size={15} /></button>
+        <button class="vx-icon-btn" onClick={p.onSaveFrame} data-tip="Save this frame as an image and copy it" aria-label="Save frame"><VxIcon name="camera" size={15} /></button>
       </div>
       <Section title="Adjust" id="adjust" right={
         <span class="vxi-sec-acts">
@@ -357,7 +368,7 @@ function AClipProps(p: { ed: Editor; id: number }) {
           <Seg value={!!c().mute} set={(v) => ed.patchAClip(p.id, { mute: v })} options={[{ v: false, label: 'On' }, { v: true, label: 'Muted' }]} />
         </Row>
         <Show when={!c().mute}>
-          <Slider ed={ed} label="Volume" value={(c().vol ?? 1) * 100} min={0} max={200} def={100} fmt={(v) => `${Math.round(v)}%`}
+          <Slider ed={ed} label="Volume" value={(c().vol ?? 1) * 100} min={0} max={200} def={100} snap fmt={(v) => `${Math.round(v)}%`}
             set={(v, l) => ed.patchAClip(p.id, { vol: v / 100 }, l)} />
         </Show>
         <Row label="Sync">
