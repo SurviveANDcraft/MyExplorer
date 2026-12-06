@@ -82,8 +82,8 @@
 .vid-vol-range::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.15), 0 1px 3px rgba(0, 0, 0, 0.3); }
 .vid-pane .vid-vol-range { display: none; }
 .vid-spacer { flex: 1 1 auto; min-width: 0; }
-.wf-toggle { color: var(--text-3); }
-.wf-toggle.on { color: var(--accent); }
+.more-btn { color: var(--text-2); }
+.more-btn:hover { color: var(--text); }
 
 /* Waveform seek bar (opt-in, see viewers/Waveform.tsx) */
 .wf-row { flex: none; padding: 8px 10px 2px; background: var(--surface-sunk); box-shadow: inset 0 1px 0 var(--hairline); animation: wf-in calc(0.28s * var(--speed, 1)) ease both; }
@@ -102,6 +102,85 @@
 .aud-pane .vid-vol-range { display: none; }
 .aud .wf-row { box-shadow: none; }
 .wf-row + .vid-bar { box-shadow: none; }
+
+/* Key strip (see viewers/KeyStrip.tsx): a row above the waveform / player bar */
+.key-strip { flex: none; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 6px 0 10px; background: var(--surface-sunk); box-shadow: inset 0 1px 0 var(--hairline);
+  color: var(--text-2); font-size: var(--fs-xs); container-type: inline-size; animation: key-in calc(0.24s * var(--speed, 1)) var(--ease-in) both; }
+.preview-look .key-strip { height: 44px; padding: 0 10px 0 14px; gap: 8px; font-size: var(--fs-sm); }
+@keyframes key-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.key-strip + .wf-row, .aud .key-strip { box-shadow: none; }
+.vid .key-strip { box-shadow: inset 0 1px 0 var(--hairline); }
+.key-badge { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.key-note { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.key-found { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
+.key-name { display: inline-flex; align-items: baseline; gap: 4px; animation: key-name-in calc(0.32s * var(--speed, 1)) var(--ease-in) both; }
+@keyframes key-name-in { from { opacity: 0; transform: translateY(3px); filter: blur(2px); } to { opacity: 1; transform: none; filter: none; } }
+.key-name b { color: var(--text); font-size: 13px; font-weight: 650; letter-spacing: -0.01em; }
+.preview-look .key-name b { font-size: 15px; }
+.key-mode { color: var(--text-2); }
+.key-cam { padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+  color: hsl(var(--h) 62% 32%); background: hsl(var(--h) 70% 50% / 0.16); }
+:root[data-theme="dark"] .key-cam { color: hsl(var(--h) 80% 76%); background: hsl(var(--h) 70% 55% / 0.2); }
+.key-meter { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
+.key-meter i { width: 3px; border-radius: 1px; background: color-mix(in srgb, var(--text) 18%, transparent); transition: background calc(0.3s * var(--speed, 1)) ease; }
+.key-meter i:nth-child(1) { height: 5px; } .key-meter i:nth-child(2) { height: 8px; } .key-meter i:nth-child(3) { height: 11px; }
+.key-meter i.on { background: var(--text-2); }
+.key-idx { color: var(--text-3); font-size: 10.5px; }
+.key-alt { color: var(--text-3); }
+.key-none { color: var(--text-3); }
+.key-loading { display: inline-flex; align-items: center; gap: 8px; }
+.key-shimmer { color: transparent; background: linear-gradient(100deg, var(--text-3) 30%, var(--text) 50%, var(--text-3) 70%) 0 0 / 300% 100%; -webkit-background-clip: text; background-clip: text; animation: key-shimmer calc(1.4s * var(--speed, 1)) linear infinite; }
+@keyframes key-shimmer { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+.key-frac { color: var(--text-3); }
+.key-gap { flex: 1 1 auto; min-width: 0; }
+
+/* Sections: one band per key, coloured around the Camelot wheel; click to jump there. */
+.key-secs { flex: 1 1 auto; min-width: 60px; position: relative; height: 20px; margin: 0 4px; }
+.key-sec { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; border-left: 2px solid var(--surface-sunk);
+  border-radius: 5px; overflow: hidden; background: hsl(var(--h) 65% 55% / 0.2); color: hsl(var(--h) 55% 34%); font: inherit; font-size: 10.5px; font-weight: 650; cursor: default;
+  transition: background calc(0.2s * var(--speed, 1)) ease, color calc(0.2s * var(--speed, 1)) ease; }
+.key-sec:first-of-type { border-left: 0; }
+:root[data-theme="dark"] .key-sec { color: hsl(var(--h) 75% 78%); background: hsl(var(--h) 60% 55% / 0.22); }
+.key-sec span { overflow: hidden; text-overflow: clip; white-space: nowrap; padding: 0 4px; }
+.key-sec:hover { background: hsl(var(--h) 65% 55% / 0.32); }
+.key-sec.on { background: hsl(var(--h) 68% 52% / 0.42); color: var(--text); }
+.key-sec.none { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-3); }
+.key-head { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); pointer-events: none; opacity: 0.75; }
+
+/* Key change */
+.key-shift { flex: none; margin-left: auto; display: flex; align-items: center; gap: 0; border-radius: 999px; background: color-mix(in srgb, var(--text) 6%, transparent); padding: 0 2px;
+  transition: background calc(0.2s * var(--speed, 1)) ease, box-shadow calc(0.2s * var(--speed, 1)) ease; }
+.key-shift.on { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent); }
+.key-shift .vid-btn { width: 24px; height: 24px; border-radius: 50%; color: var(--text-2); }
+.key-shift .vid-btn:hover:not(:disabled) { color: var(--text); }
+.key-shift.on .vid-btn { color: var(--accent-text); }
+.key-val { min-width: 34px; height: 24px; padding: 0 2px; border: 0; background: none; color: var(--text-2); font: inherit; font-weight: 650; cursor: default; border-radius: var(--r-sm); }
+.key-shift.on .key-val { color: var(--accent-text); }
+.key-val:focus-visible, .key-shift .vid-btn:focus-visible, .key-save:focus-visible, .key-sec:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.key-target { flex: none; color: var(--text-2); white-space: nowrap; animation: key-name-in calc(0.24s * var(--speed, 1)) var(--ease-in) both; }
+.key-target b { color: var(--accent-text); font-weight: 650; }
+.key-save { flex: none; position: relative; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border: 0; border-radius: 999px; overflow: hidden;
+  background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; cursor: default; white-space: nowrap; animation: key-name-in calc(0.2s * var(--speed, 1)) var(--ease-in) both;
+  transition: filter calc(0.12s * var(--speed, 1)) ease; }
+.key-save:hover { filter: brightness(1.08); }
+.key-save:active { filter: brightness(0.94); }
+.key-save.busy { background: color-mix(in srgb, var(--accent) 22%, var(--surface-sunk)); color: var(--text); }
+.key-save.busy::before { content: ""; position: absolute; inset: 0; width: var(--p); background: color-mix(in srgb, var(--accent) 45%, transparent); transition: width calc(0.2s * var(--speed, 1)) linear; }
+.key-save.busy > * { position: relative; }
+.key-save.done { background: color-mix(in srgb, #1f9d55 85%, var(--surface)); }
+.key-reset { color: var(--text-2); }
+.key-close { width: 24px; height: 24px; color: var(--text-3); }
+.key-close:hover { color: var(--text); }
+
+/* Narrow (the preview pane): the essentials only. */
+@container (max-width: 460px) {
+  .key-alt, .key-idx, .key-meter, .key-cam, .key-reset { display: none; }
+  .key-save span:not(.num) { display: none; }
+  .key-save { padding: 0 8px; }
+}
+@container (max-width: 330px) {
+  .key-secs, .key-target { display: none; }
+}
 .vid-meta { flex: none; padding: 2px 7px; border-radius: var(--r-sm); background: var(--hover); color: var(--text-2); font-size: 10.5px; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
 
 /* Documents through system preview handlers */

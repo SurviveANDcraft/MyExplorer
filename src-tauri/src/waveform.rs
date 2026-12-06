@@ -111,10 +111,10 @@ impl Reducer {
 
 // ── Decoding ────────────────────────────────────────────────────────────────
 
-fn ffmpeg_path() -> Option<PathBuf> {
+pub(crate) fn ffmpeg_path() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let mut cands = vec![exe_dir.join("ffmpeg.exe")];
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || cfg!(test) {
         cands.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bin").join("ffmpeg.exe"));
     }
     cands.into_iter().find(|p| p.is_file())

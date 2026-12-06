@@ -1,8 +1,12 @@
 // Audio preview: the file's artwork/icon, the opt-in waveform, and the same player bar as video.
-import { createSignal, JSX, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, JSX, on, onCleanup, onMount, Show } from 'solid-js';
 import type { AudioPeaks } from '../../ipc/types';
-import { settings } from '../../state/settings';
-import { fmtTime, Glyph, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, WaveToggle } from './media';
+import { setSettings, settings } from '../../state/settings';
+import type { MenuItem } from '../../state/ui';
+import { toastError } from '../../state/ui';
+import { fmtTime, Glyph, keyItems, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, waveItem } from './media';
+import { KeyStrip } from './KeyStrip';
+import { PitchPreview, useMusicKey } from './music';
 import { Waveform } from './Waveform';
 
 export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look'; art: () => JSX.Element; onFail: () => void }) {
@@ -20,6 +24,22 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
     el.play().catch(() => {});
   });
   onCleanup(() => { el.pause(); el.removeAttribute('src'); el.load(); });
+
+  // Key: detected while the strip is shown; a key change plays live through Web Audio.
+  const keyState = useMusicKey(() => p.path, () => settings.previewKey, dur);
+  const [shift, setShift] = createSignal(0);
+  const [focusKey, setFocusKey] = createSignal(0);
+  let pitch: PitchPreview | undefined;
+  createEffect(on(shift, (st) => {
+    if (!st && !pitch) return;
+    pitch ??= new PitchPreview(el);
+    pitch.set(st).catch((e) => { toastError(e, 'Couldn’t preview the key change'); });
+  }, { defer: true }));
+  onCleanup(() => pitch?.dispose());
+  const menuItems = (): MenuItem[] => [
+    ...(peaks() !== 'none' ? [waveItem()] : []),
+    ...keyItems(() => setFocusKey((n) => n + 1)),
+  ];
 
   const toggle = () => { if (!ready()) return; if (el.paused || el.ended) void el.play().catch(() => {}); else el.pause(); };
   const toggleMute = () => { setMuted(!muted()); applyVolume(); };
@@ -69,7 +89,7 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
 
   return (
     <div class={`aud aud-${p.mode}`} classList={{ 'has-wave': showWave() }}>
-      <audio ref={el} src={p.src} preload="auto"
+      <audio ref={el} src={p.src} preload="auto" crossOrigin="anonymous"
         onLoadedMetadata={() => { setDur(Number.isFinite(el.duration) ? el.duration : 0); setReady(true); }}
         onDurationChange={() => setDur(Number.isFinite(el.duration) ? el.duration : 0)}
         onTimeUpdate={() => setTime(el.currentTime)}
@@ -77,6 +97,10 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
         onSeeked={() => setTime(el.currentTime)}
         onError={() => p.onFail()} />
       <div class="aud-art">{p.art()}</div>
+      <Show when={settings.previewKey}>
+        <KeyStrip path={p.path} mode={p.mode} state={keyState} pos={pos} dur={dur} onSeek={(t) => { seekTo(t); if (el.paused) void el.play().catch(() => {}); }}
+          shift={shift} setShift={setShift} focusTick={focusKey} onClose={() => { setShift(0); setSettings('previewKey', false); }} />
+      </Show>
       <Show when={showWave() && wave()}>
         {(w) => <div class="wf-row"><Waveform peaks={w()} dur={dur} pos={pos} playing={playing} onSeek={seek} /></div>}
       </Show>
@@ -98,7 +122,7 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
           <input class="vid-vol-range" type="range" min="0" max="100" step="1" value={muted() ? 0 : volume()} aria-label="Volume"
             style={{ '--v': `${muted() ? 0 : volume()}%` }} onInput={(e) => setVol(Number(e.currentTarget.value))} />
         </div>
-        <Show when={peaks() !== 'none'}><WaveToggle /></Show>
+        <MoreButton items={menuItems} />
       </div>
     </div>
   );

@@ -1,10 +1,13 @@
-import { createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import { invoke, listen } from '../../ipc/invoke';
 import type { AudioPeaks, VideoCmd, VideoState } from '../../ipc/types';
-import { settings } from '../../state/settings';
+import { setSettings, settings } from '../../state/settings';
+import type { MenuItem } from '../../state/ui';
 import { trackSurface } from './surface';
 import { isEditableVideo, openVideoEditor } from '../tools/video';
-import { fmtTime, Glyph, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, WaveToggle } from './media';
+import { fmtTime, Glyph, keyItems, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, waveItem } from './media';
+import { KeyStrip } from './KeyStrip';
+import { useMusicKey } from './music';
 import { Waveform } from './Waveform';
 
 const CODECS: [RegExp, string][] = [
@@ -126,6 +129,18 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
   const wave = () => { const s = peaks(); return typeof s === 'object' ? (s as AudioPeaks) : null; };
   const playing = () => { const s = st(); return !!s && !s.paused && !s.ended && !s.buffering && scrub() == null; };
 
+  // Key: detected while the strip is shown; a key change is previewed by mpv (the saved copy
+  // uses the high-quality engine).
+  const keyState = useMusicKey(() => (hasAudio() ? p.path : null), () => settings.previewKey, dur);
+  const [shift, setShift] = createSignal(0);
+  const [focusKey, setFocusKey] = createSignal(0);
+  createEffect(on([shift, player], ([st, pl]) => { if (pl) ctl('pitch', st); }, { defer: true }));
+  const menuItems = (): MenuItem[] => [
+    ...(hasAudio() && peaks() !== 'none' ? [waveItem()] : []),
+    ...(hasAudio() ? keyItems(() => setFocusKey((n) => n + 1)) : []),
+    ...(isEditableVideo(p.path) ? [{ sep: true }, { label: 'Edit video…', icon: 'video', run: () => openVideoEditor(p.path) } satisfies MenuItem] : []),
+  ];
+
   const meta = () => {
     const s = st();
     if (!s) return '';
@@ -140,6 +155,10 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
           <div class="vid-msg">Can't play this video{failed() && failed() !== 'Unsupported' ? ` (${failed()})` : ''}</div>
         </Show>
       </div>
+      <Show when={settings.previewKey && hasAudio()}>
+        <KeyStrip path={p.path} mode={p.mode} state={keyState} pos={pos} dur={dur} onSeek={(t) => { ctl('seek', t); if (st()?.paused) ctl('play'); }}
+          shift={shift} setShift={setShift} focusTick={focusKey} onClose={() => { setShift(0); setSettings('previewKey', false); }} />
+      </Show>
       <Show when={settings.previewWaveform && wave()}>
         {(w) => <div class="wf-row"><Waveform peaks={w()} dur={dur} pos={pos} playing={playing} onSeek={seek} /></div>}
       </Show>
@@ -161,13 +180,8 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
           <input class="vid-vol-range" type="range" min="0" max="100" step="1" value={muted() ? 0 : volume()} aria-label="Volume"
             style={{ '--v': `${muted() ? 0 : volume()}%` }} onInput={(e) => setVol(Number(e.currentTarget.value))} />
         </div>
-        <Show when={hasAudio() && peaks() !== 'none'}><WaveToggle /></Show>
         <Show when={p.mode === 'look' && meta()}><span class="vid-meta">{meta()}</span></Show>
-        <Show when={isEditableVideo(p.path)}>
-          <button class="vid-btn" aria-label="Edit video" data-tip="Edit video: trim, crop, annotate" onClick={() => openVideoEditor(p.path)}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="4.5" r="2" /><circle cx="4" cy="11.5" r="2" /><path d="M5.7 5.6 13.5 12M5.7 10.4 13.5 4" /></svg>
-          </button>
-        </Show>
+        <Show when={menuItems().length}><MoreButton items={menuItems} /></Show>
       </div>
     </div>
   );

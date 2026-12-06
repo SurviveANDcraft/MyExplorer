@@ -2,10 +2,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    build_stretch();
     build_mx();
     fetch_mpv();
     fetch_ffmpeg();
     tauri_build::build()
+}
+
+/// Signalsmith Stretch (header-only C++, MIT, vendored in native/signalsmith) behind a small C
+/// shim, for the preview's key change.
+fn build_stretch() {
+    println!("cargo:rerun-if-changed=native/stretch.cpp");
+    println!("cargo:rerun-if-changed=native/signalsmith");
+    cc::Build::new()
+        .cpp(true)
+        .file("native/stretch.cpp")
+        .include("native")
+        .include("native/signalsmith")
+        .flag_if_supported("/std:c++17")
+        .flag_if_supported("/EHsc")
+        .opt_level(3)
+        .warnings(false)
+        .compile("mxstretch");
 }
 
 /// Builds the `mx` agent CLI (../mx, dependency-free) and stages it at bin/mx.exe, where

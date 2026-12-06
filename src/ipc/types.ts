@@ -207,6 +207,19 @@ export interface AudioPeaks {
   peaks: number[][];       // peaks[channel][bucket], 0..1
 }
 
+/** One musical key: tonic pitch class (C = 0 … B = 11), major or minor, calibrated probability 0–1. */
+export interface KeyGuess { tonic: number; minor: boolean; confidence: number }
+/** key null: no clear key. alt: a close, musically related runner-up worth mentioning. */
+export interface KeyResult { key: KeyGuess | null; alt: KeyGuess | null }
+export interface KeySection extends KeyResult { start: number; end: number }
+export interface KeyReport extends KeyResult {
+  duration: number;
+  /** Cents from A = 440 Hz. */
+  tuning: number;
+  /** Two or more when the key changes (several songs, a modulation); empty otherwise. */
+  sections: KeySection[];
+}
+
 // ── Commands ─────────────────────────────────────────────────────────────────
 export interface Commands {
   // filesystem — read
@@ -234,6 +247,15 @@ export interface Commands {
   audio_peaks(a: { path: string; perSecond: number }): AudioPeaks;
   /** This caller no longer needs that waveform: its decode stops when nobody else waits (the pending call rejects 'cancelled'). */
   audio_peaks_cancel(a: { path: string; perSecond: number }): void;
+  /** Musical key of the file's sound (cached). duration: seconds, for progress events on long files. */
+  music_key(a: { path: string; duration: number | null }): KeyReport;
+  /** The key if this file was already analysed (never decodes). */
+  music_key_cached(a: { path: string }): KeyReport | null;
+  /** This caller no longer needs that analysis (the pending call rejects 'cancelled'). */
+  music_key_cancel(a: { path: string }): void;
+  /** Save a copy with the sound moved by `semitones` (±1–12), named "<name> (<label>).<ext>". Returns the new path. */
+  music_shift(a: { job: number; path: string; semitones: number; label: string }): string;
+  music_shift_cancel(a: { job: number }): void;
   /** Recursive total of everything inside a folder. null = superseded by a newer request. */
   dir_size(a: { path: string }): DirSize | null;
   /** Abort the in-flight dir_size, if any. */
@@ -433,6 +455,8 @@ export interface Events {
   'vedit:thumb': { req: number; i: number; path: string };
   'vedit:thumbs-done': { req: number; ms: number };
   'vedit:progress': { job: number; frac: number; eta: number; phase: 'encoding' | 'finishing' };
+  'music-key:progress': { path: string; frac: number };
+  'music-shift:progress': { job: number; frac: number };
   /** Detached sound being prepared (ready false) or playing; error if it can't be. */
   'vedit:audio': { id: number; ready: boolean; error: string | null };
   /** Mouse over the editor's video window, physical px relative to it. */
@@ -480,7 +504,7 @@ export interface SheetData {
   header: boolean;
 }
 
-export type VideoCmd = 'toggle' | 'play' | 'pause' | 'scrub' | 'seek' | 'skip' | 'volume' | 'mute' | 'frame' | 'speed';
+export type VideoCmd = 'toggle' | 'play' | 'pause' | 'scrub' | 'seek' | 'skip' | 'volume' | 'mute' | 'frame' | 'speed' | 'pitch';
 export interface VideoState {
   id: number; gen: number; pos: number; dur: number; paused: boolean; volume: number; muted: boolean;
   ended: boolean; loaded: boolean; buffering: boolean; width: number; height: number; fps: number; codec: string; error: string | null;

@@ -16,6 +16,7 @@ mod index;
 mod integration;
 mod launch;
 mod media;
+mod music;
 mod predict;
 mod preview;
 mod shellmenu;
@@ -194,6 +195,11 @@ fn main() {
             vedit::vedit_clip,
             waveform::audio_peaks,
             waveform::audio_peaks_cancel,
+            music::music_key,
+            music::music_key_cached,
+            music::music_key_cancel,
+            music::music_shift,
+            music::music_shift_cancel,
         ])
         .setup(|app| {
             let _ = util::APP.set(app.handle().clone());

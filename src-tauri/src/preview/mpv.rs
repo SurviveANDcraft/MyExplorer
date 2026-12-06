@@ -449,6 +449,7 @@ pub async fn open(path: String, volume: f64, muted: bool, paused: bool) -> AppRe
     p.set("volume", &format!("{volume}"));
     p.set("mute", if muted { "yes" } else { "no" });
     p.set("pause", if paused { "yes" } else { "no" });
+    p.set("af", ""); // a pooled player may still carry the last file's key change
     p.cmd(&["loadfile", &path, "replace"])?;
     Ok(Opened { id: p.id, gen, hwnd: p.hwnd })
 }
@@ -481,9 +482,23 @@ pub fn control(id: u32, cmd: &str, value: Option<f64>) -> AppResult<()> {
         "mute" => p.set("mute", if v != 0.0 { "yes" } else { "no" }),
         "frame" => p.cmd_async(&[if v < 0.0 { "frame-back-step" } else { "frame-step" }]),
         "speed" => p.set("speed", &format!("{}", v.clamp(0.25, 4.0))),
+        // Key change preview, in semitones (the saved copy uses the high-quality engine).
+        "pitch" => p.set("af", &pitch_filter(v)),
         _ => return Err(AppError::invalid_name(format!("Unknown video command {cmd}"))),
     }
     Ok(())
+}
+
+/// mpv audio filter that moves the pitch by `semitones` at the same tempo: play faster at a
+/// higher rate (pitch and tempo up), then time-stretch the tempo back. Resampling to a fixed
+/// rate first keeps the arithmetic right whatever the source's rate.
+fn pitch_filter(semitones: f64) -> String {
+    let st = semitones.clamp(-12.0, 12.0);
+    if st.abs() < 0.01 {
+        return String::new();
+    }
+    let f = 2f64.powf(st / 12.0);
+    format!("lavfi=[aresample=48000,asetrate={:.3},aresample=48000,atempo={:.6}]", 48000.0 * f, 1.0 / f)
 }
 
 pub fn close(id: u32) {

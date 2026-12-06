@@ -46,6 +46,8 @@ export interface Settings {
   anywhereSet: boolean;
   /** Preview: waveform seek bar for audio and video. Off by default. */
   previewWaveform: boolean;
+  /** Preview: key strip (detected key, sections, key change) for audio and video. Off by default. */
+  previewKey: boolean;
   /** Its shortcut ("Ctrl+Alt+Space"); '' until first enabled. */
   anywhereKey: string;
   /** Closing the window keeps MyExplorer in the notification area (so the shortcut works). */
@@ -91,6 +93,7 @@ export const DEFAULTS: Settings = {
   anywhere: false,
   anywhereSet: false,
   previewWaveform: false,
+  previewKey: false,
   anywhereKey: '',
   anywhereTray: true,
   anywhereStartup: true,
