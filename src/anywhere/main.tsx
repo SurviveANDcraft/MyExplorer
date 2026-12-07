@@ -7,6 +7,7 @@ import './search.css';
 import { invoke, listen } from '../ipc/invoke';
 import type { AnywherePrefs } from '../ipc/types';
 import { SearchBox, setShowHidden } from './SearchBox';
+import { initBackdrop } from '../state/backdrop';
 
 function luminance(hex: string) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex);
@@ -36,7 +37,7 @@ async function initialPrefs() {
 }
 
 async function boot() {
-  await initialPrefs();
+  await Promise.all([initialPrefs(), initBackdrop('acrylic')]);
   listen('anywhere:prefs', apply);
   render(() => <SearchBox />, document.getElementById('root')!);
 }

@@ -3,6 +3,7 @@
 mod agent;
 mod agent_setup;
 mod anywhere;
+mod backdrop;
 mod archive;
 mod commands;
 mod dirsize;
@@ -113,6 +114,7 @@ fn main() {
             commands::load_settings,
             commands::save_settings,
             commands::take_launch,
+            commands::backdrop,
             commands::shell_menu_open,
             commands::shell_menu_invoke,
             commands::shell_menu_close,

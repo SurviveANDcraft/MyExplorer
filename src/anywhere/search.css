@@ -1,6 +1,8 @@
 /* Floating search box ("Search from anywhere"). The window itself is acrylic; this tints it. */
 :root { --sx-tint: rgba(250, 250, 252, 0.74); --sx-row-h: 46px; }
 :root[data-theme="dark"] { --sx-tint: rgba(36, 37, 41, 0.7); }
+/* No Acrylic behind the window (transparency off, energy saver, …): paint it solid. */
+:root:not(.backdrop) { --sx-tint: var(--float); }
 
 .sx {
   position: fixed; inset: 0; display: flex; flex-direction: column; overflow: hidden;

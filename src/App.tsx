@@ -1,6 +1,6 @@
 import { lazy, onCleanup, onMount, Show } from 'solid-js';
 import { handleGlobalKey, runCommand } from './commands/registry';
-import { IS_TAURI, listen } from './ipc/invoke';
+import { listen } from './ipc/invoke';
 import { samePath } from './lib/fs';
 import { diskChanged } from './commands/actions';
 import { initExternalDrop } from './state/drag';
@@ -64,7 +64,7 @@ export default function App() {
 
   const page = () => (activeTab()?.search() ? null : activeTab()?.loc().kind ?? null);
   return (
-    <div class="app" classList={{ 'no-mica': !IS_TAURI }}>
+    <div class="app">
       <TitleBar />
       <NavRow />
       <CommandBar />

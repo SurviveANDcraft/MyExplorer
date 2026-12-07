@@ -262,6 +262,7 @@ export interface Commands {
   cancel_dir_size(): void;
   /** The launch request this process started with (once; null afterwards). */
   take_launch(): LaunchReq | null;
+  backdrop(): Backdrop;
   /** Emit `fs:changed` (debounced ~100 ms) while watched. Ref-counted per path. */
   watch_dir(a: { path: string }): void;
   unwatch_dir(a: { path: string }): void;
@@ -562,3 +563,5 @@ export interface VideoFxSpec {
   view: [number, number, number, number]; rot: number; sw: number; sh: number; cx: number; cy: number;
   boxes: { start: number; end: number; v: number[] }[];
 }
+/** Whether Windows is drawing the window backdrop (Mica on the main window, Acrylic on the search popup). */
+export interface Backdrop { mica: boolean; acrylic: boolean }

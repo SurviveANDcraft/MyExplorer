@@ -208,6 +208,12 @@ pub async fn take_launch() -> AppResult<Option<crate::launch::LaunchReq>> {
     Ok(crate::launch::take_initial())
 }
 
+/// Whether Windows is drawing Mica / Acrylic right now (else the UI paints a solid background).
+#[tauri::command]
+pub fn backdrop() -> crate::backdrop::Backdrop {
+    crate::backdrop::current()
+}
+
 #[tauri::command]
 pub async fn save_settings(json: String) -> AppResult<()> {
     blocking(move || predict::save_settings(&json)).await

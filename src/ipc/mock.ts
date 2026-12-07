@@ -232,6 +232,7 @@ export async function handle(cmd: string, a: any): Promise<unknown> {
     }
     case 'cancel_dir_size': return undefined;
     case 'take_launch': return null;
+    case 'backdrop': return { mica: false, acrylic: false };
     case 'read_text': {
       const n = must(a.path); const e = extOf(n.name);
       if (n.flags & Flag.Cloud || BINARY.has(e)) fail('unsupported', 'No text preview for this file.');

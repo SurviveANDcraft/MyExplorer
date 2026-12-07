@@ -31,9 +31,10 @@ html.col-resizing, html.col-resizing * { cursor: col-resize !important; }
   height: 100%;
   display: grid;
   grid-template-rows: var(--title-h) var(--nav-h) var(--cmd-h) minmax(0, 1fr);
-  background: transparent;
+  background: var(--mica);
 }
-.app.no-mica { background: var(--mica); }
+/* Only see-through while Windows is actually drawing Mica behind it (src/state/backdrop.ts). */
+html.backdrop .app { background: transparent; }
 .body { display: flex; min-height: 0; }
 .surface {
   flex: 1 1 auto;

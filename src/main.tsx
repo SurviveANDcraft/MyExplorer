@@ -18,6 +18,7 @@ import { bootMode, initParking, showWhenPainted } from './anywhere/bridge';
 import { enableByDefault } from './anywhere/enable';
 import { initUpdater } from './state/updater';
 import { initSession } from './state/session';
+import { initBackdrop } from './state/backdrop';
 
 /** Open a launch request (folder double-clicked in Windows, Win+E, …) as a tab. */
 function openRequest(r: LaunchReq) {
@@ -29,6 +30,7 @@ function openRequest(r: LaunchReq) {
 
 async function boot() {
   registerCommands();
+  const backdrop = initBackdrop('mica');
   await initSettings();
   loadSystem();
   const mode = await bootMode();
@@ -36,6 +38,7 @@ async function boot() {
   const start = settings.startup;
   const first = launch?.path ? openRequest(launch) : newTab(start && start !== 'home' ? { kind: 'dir', path: start } : { kind: 'home' });
   listen('app:open', (r) => openRequest(r));
+  await backdrop;
   render(() => <App />, document.getElementById('root')!);
   initParking();
   if (mode.parked) {
