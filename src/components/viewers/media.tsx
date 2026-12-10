@@ -4,7 +4,8 @@ import { Accessor, createEffect, createMemo, createSignal, on, onCleanup } from 
 import { invoke } from '../../ipc/invoke';
 import type { AppError, AudioPeaks } from '../../ipc/types';
 import { setSettings, settings } from '../../state/settings';
-import { MenuItem, openMenuAt } from '../../state/ui';
+import { MenuItem, openMenuAt, setQuickLook } from '../../state/ui';
+import { lookKeys } from './keys';
 
 const store = {
   get(k: string, d: number) { try { const v = localStorage.getItem(k); return v == null ? d : Number(v); } catch { return d; } },
@@ -43,6 +44,30 @@ export function MoreButton(p: { items: () => MenuItem[] }) {
       </svg>
     </button>
   );
+}
+
+/** Maximize: Quick Look fills the window (from the preview pane it opens Quick Look that way). */
+export const maximizeItem = (mode: 'pane' | 'look'): MenuItem => {
+  const on = mode === 'look' && settings.quickLookMax;
+  return {
+    label: on ? 'Restore size' : 'Maximize', icon: on ? 'minimize' : 'maximize', shortcut: 'F',
+    run: () => { if (mode === 'pane') { setSettings('quickLookMax', true); setQuickLook(true); } else setSettings('quickLookMax', !on); },
+  };
+};
+
+/** Space plays / pauses inside Quick Look (Esc closes it); returns false while there's nothing to play. */
+export function useLookSpace(mode: 'pane' | 'look', toggle: () => boolean) {
+  if (mode !== 'look') return;
+  const h = (e: KeyboardEvent) => {
+    if (e.key !== ' ' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return false;
+    if (!toggle()) return false;
+    // A focused player button would also act on the key.
+    const a = document.activeElement as HTMLElement | null;
+    if (a?.tagName === 'BUTTON') a.blur();
+    return true;
+  };
+  lookKeys.add(h);
+  onCleanup(() => lookKeys.delete(h));
 }
 
 /** Waveform seek bar, remembered across files and launches. */

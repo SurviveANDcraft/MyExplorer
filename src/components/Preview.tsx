@@ -10,8 +10,16 @@ import { PdfView } from './viewers/PdfView';
 import { SheetView } from './viewers/SheetView';
 import { VideoView } from './viewers/VideoView';
 import { AudioView } from './viewers/AudioView';
+import { useLookSpace } from './viewers/media';
 import { OFFICE_EXT, OfficeView } from './viewers/OfficeView';
 import { ToolButtons } from './tools/ToolButtons';
+
+/** Fallback player for videos mpv can't open. */
+function HtmlVideo(p: { src: string; mode: 'pane' | 'look'; onError: () => void }) {
+  let el!: HTMLVideoElement;
+  useLookSpace(p.mode, () => { if (el.paused || el.ended) void el.play().catch(() => {}); else el.pause(); return true; });
+  return <video ref={el} class="pv-media" src={p.src} controls autoplay onError={p.onError} />;
+}
 
 export interface PreviewTarget { path: string; name: string; flags: number; modified: number }
 
@@ -148,7 +156,7 @@ export function Preview(p: { item: PreviewTarget; mode: 'pane' | 'look' }) {
             <VideoView path={p.item.path} mode={p.mode} onFail={() => setVideoNative(false)} />
           </Match>
           <Match when={kind() === 'video' && media()}>
-            <video class="pv-media" src={media()!} controls autoplay onError={() => setMediaFailed(media())} />
+            <HtmlVideo src={media()!} mode={p.mode} onError={() => setMediaFailed(media())} />
           </Match>
           <Match when={kind() === 'audio' && media()}>
             <AudioView path={p.item.path} src={media()!} mode={p.mode} art={() => <Fallback />} onFail={() => setMediaFailed(media())} />

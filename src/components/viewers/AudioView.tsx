@@ -4,7 +4,7 @@ import type { AudioPeaks } from '../../ipc/types';
 import { setSettings, settings } from '../../state/settings';
 import type { MenuItem } from '../../state/ui';
 import { toastError } from '../../state/ui';
-import { fmtTime, Glyph, keyItems, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, waveItem } from './media';
+import { fmtTime, Glyph, keyItems, maximizeItem, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, useLookSpace, usePeaks, VOL, volume, waveItem } from './media';
 import { KeyStrip } from './KeyStrip';
 import { PitchPreview, useMusicKey } from './music';
 import { Waveform } from './Waveform';
@@ -39,6 +39,8 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
   const menuItems = (): MenuItem[] => [
     ...(peaks() !== 'none' ? [waveItem()] : []),
     ...keyItems(() => setFocusKey((n) => n + 1)),
+    { sep: true },
+    maximizeItem(p.mode),
   ];
 
   const toggle = () => { if (!ready()) return; if (el.paused || el.ended) void el.play().catch(() => {}); else el.pause(); };
@@ -59,6 +61,7 @@ export function AudioView(p: { path: string; src: string; mode: 'pane' | 'look';
   };
   onMount(() => window.addEventListener('keydown', onKey, true));
   onCleanup(() => window.removeEventListener('keydown', onKey, true));
+  useLookSpace(p.mode, () => { if (!ready()) return false; toggle(); return true; });
 
   const pos = () => scrub() ?? time();
   const pct = () => (dur() ? Math.min(100, (pos() / dur()) * 100) : 0);

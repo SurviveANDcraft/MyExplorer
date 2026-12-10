@@ -214,3 +214,8 @@
 .mbar-btn:active:not(:disabled) { background: var(--pressed); }
 .mbar-btn:disabled { opacity: 0.35; }
 .mbar-btn.danger:hover:not(:disabled) { color: var(--danger); }
+
+.ql-scrim.closing { pointer-events: none; }
+/* Maximized: fills the window (not the screen), keeping a small margin so it still reads as a layer. */
+.ql-scrim.max { padding: 12px; }
+.ql-scrim.max .ql { width: 100%; height: 100%; }

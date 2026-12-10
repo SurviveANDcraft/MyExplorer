@@ -9,7 +9,7 @@ import { endHover, hoverDir, knownSize, sizeError, sizeTip } from '../state/dirs
 import { ColumnId, rowHeight, setSettings, settings } from '../state/settings';
 import { isCut, typeName } from '../state/system';
 import {
-  clearSel, currentDir, isSel, pathAt, selectedPaths, selectOnly, selectRange, setSelection, sortBy, Tab, toggleSel,
+  clearSel, currentDir, goOut, isSel, pathAt, selectedPaths, selectOnly, selectRange, setSelection, sortBy, Tab, toggleSel,
 } from '../state/tabs';
 import { registerView, viewOf } from '../state/ui';
 import { FileIcon } from './FileIcon';
@@ -356,7 +356,13 @@ export function FileView(p: { tab: Tab }) {
       case 'End': next = n - 1; break;
       case 'PageDown': next = Math.min(n - 1, Math.max(f, 0) + page); break;
       case 'PageUp': next = Math.max(0, f - page); break;
-      case 'Escape': if (t.sel.size) { e.preventDefault(); clearSel(t); } return;
+      case 'Escape':
+        // Several picked: Esc drops the pick first. Otherwise step back out (Space goes in).
+        if (e.ctrlKey || e.shiftKey) return;
+        if (t.sel.size > 1) { e.preventDefault(); clearSel(t); return; }
+        e.preventDefault();
+        if (!goOut(t) && t.sel.size) clearSel(t);
+        return;
       case ' ':
         if (e.ctrlKey && f >= 0) { e.preventDefault(); toggleSel(t, f); return; }
         if (typeBuf) { e.preventDefault(); e.stopPropagation(); typeAhead(' '); }

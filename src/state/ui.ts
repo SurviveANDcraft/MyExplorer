@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { batch, createSignal } from 'solid-js';
 import { toAppError } from '../ipc/invoke';
 import type { IconName } from '../lib/icons';
 
@@ -86,7 +86,17 @@ export function openMenuAt(el: HTMLElement, items: MenuItem[], onClose?: () => v
 // ── Overlays ─────────────────────────────────────────────────────────────────
 export const [paletteOpen, setPaletteOpen] = createSignal(false);
 export const [settingsOpen, setSettingsOpen] = createSignal(false);
-export const [quickLook, setQuickLook] = createSignal(false);
+const [quickLook, setQuickLookSig] = createSignal(false);
+/** Quick Look fading out after closing: still on screen, no longer taking keys or clicks. */
+export const [quickLookClosing, setQuickLookClosing] = createSignal(false);
+export { quickLook };
+export function setQuickLook(v: boolean) {
+  batch(() => {
+    if (!v && quickLook()) setQuickLookClosing(true);
+    if (v) setQuickLookClosing(false);
+    setQuickLookSig(v);
+  });
+}
 export const [picker, setPicker] = createSignal<{ mode: 'move' | 'copy'; paths: string[] } | null>(null);
 export const [pathEditing, setPathEditing] = createSignal(false);
 export const [searchFocusTick, setSearchFocusTick] = createSignal(0);

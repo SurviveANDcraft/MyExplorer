@@ -24,7 +24,9 @@ export type Loc = { kind: 'home' } | { kind: 'storage' } | { kind: 'recent' } | 
   | { kind: 'tool'; id: string; path: string | null };
 /** Pages that aren't folders (no listing, no sort/view). */
 export const isPage = (l: Loc) => l.kind !== 'dir';
-interface Hist { loc: Loc; sel: string[]; scroll: number }
+/** A search the user left by opening a result: brought back as it was on Back / Esc. */
+interface HistSearch { state: SearchState; sort: Sort | null; hits: SearchHit[]; meta: SearchMeta | null; selPaths: string[]; focusPath: string | null }
+interface Hist { loc: Loc; sel: string[]; scroll: number; search?: HistSearch }
 export type Status = 'ready' | 'pending' | 'loading' | 'error';
 /** content: search inside files (see state/grep.ts) instead of names. */
 export interface SearchState { query: string; everywhere: boolean; kind: string; date: string; size: string; content?: boolean; caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean }
@@ -230,13 +232,23 @@ function snapshot(t: Tab): Hist {
   const m = t.model();
   const sel: string[] = [];
   for (const i of t.sel) { if (sel.length >= 64) break; if (i < m.count) sel.push(m.names[i]); }
-  return { loc: t.loc(), sel, scroll: t.scroll };
+  const s = t.search();
+  if (!s) return { loc: t.loc(), sel, scroll: t.scroll };
+  const selPaths: string[] = [];
+  for (const i of t.sel) { if (selPaths.length >= 64) break; if (i < m.count) selPaths.push(pathAt(m, i)); }
+  const f = t.focus();
+  const meta = t.searchMeta();
+  return {
+    loc: t.loc(), sel, scroll: t.scroll,
+    search: { state: s, sort: t.searchSort(), hits: t.rawHits, meta: meta && { ...meta, pending: false }, selPaths, focusPath: f >= 0 && f < m.count ? pathAt(m, f) : null },
+  };
 }
 
-export function navigate(t: Tab, loc: Loc, opts: { push?: boolean; dir?: 'fwd' | 'back'; sel?: string[]; scroll?: number } = {}) {
+export function navigate(t: Tab, loc: Loc, opts: { push?: boolean; dir?: 'fwd' | 'back'; sel?: string[]; scroll?: number; search?: HistSearch } = {}) {
   const cur = t.loc();
   const same = sameLoc(cur, loc);
-  if (same && !t.search()) { if (loc.kind === 'dir') refresh(t); return; }
+  if (same && !t.search() && !opts.search) { if (loc.kind === 'dir') refresh(t); return; }
+  if (t.search()?.content) cancelGrep(t);
   if (opts.push !== false && !same) { t.back.push(snapshot(t)); if (t.back.length > 100) t.back.shift(); t.fwd.length = 0; }
   t.setHist((n) => n + 1);
   t.setRenaming(-1);
@@ -249,6 +261,7 @@ export function navigate(t: Tab, loc: Loc, opts: { push?: boolean; dir?: 'fwd' |
     t.setLoc(loc);
     t.setError(null);
   });
+  if (opts.search) { restoreSearch(t, opts.search, opts.dir ?? 'fwd'); return; }
   if (loc.kind !== 'dir') {
     t.token++;
     watch(t, null);
@@ -266,13 +279,23 @@ export function goBack(t: Tab) {
   const h = t.back.pop();
   if (!h) return;
   t.fwd.push(snapshot(t));
-  navigate(t, h.loc, { push: false, dir: 'back', sel: h.sel, scroll: h.scroll });
+  navigate(t, h.loc, { push: false, dir: 'back', sel: h.sel, scroll: h.scroll, search: h.search });
 }
 export function goForward(t: Tab) {
   const h = t.fwd.pop();
   if (!h) return;
   t.back.push(snapshot(t));
-  navigate(t, h.loc, { push: false, dir: 'fwd', sel: h.sel, scroll: h.scroll });
+  navigate(t, h.loc, { push: false, dir: 'fwd', sel: h.sel, scroll: h.scroll, search: h.search });
+}
+/**
+ * Esc in the file list: step back out of where Space/Enter took you. A folder opened from search
+ * results returns to those results; otherwise up one level (search results: back to the folder).
+ */
+export function goOut(t: Tab) {
+  if (!t.search() && t.back[t.back.length - 1]?.search) { goBack(t); return true; }
+  if (!t.search() && !currentDir(t)) return false;
+  goUp(t);
+  return true;
 }
 export function goUp(t: Tab) {
   const d = currentDir(t);
@@ -458,7 +481,8 @@ export function exitSearch(t: Tab) {
 const buildQuery = (s: SearchState) =>
   [s.query.trim(), s.kind && `kind:${s.kind}`, s.date && `modified:${s.date}`, s.size && `size:${s.size}`].filter(Boolean).join(' ');
 
-export async function runSearch(t: Tab) {
+/** quiet: refreshing results already on screen; keep the selection and scroll position. */
+export async function runSearch(t: Tab, quiet = false) {
   const s = t.search();
   if (!s) return;
   const id = ++reqCounter;
@@ -466,15 +490,18 @@ export async function runSearch(t: Tab) {
   if (s.content) { runGrep(t, id, s); return; }
   cancelGrep(t);
   const scope = s.everywhere ? null : currentDir(t);
-  t.setSearchMeta((m) => ({ total: m?.total ?? 0, tookMs: m?.tookMs ?? 0, partial: m?.partial ?? false, terms: m?.terms ?? [], pending: true }));
+  if (!quiet) t.setSearchMeta((m) => ({ total: m?.total ?? 0, tookMs: m?.tookMs ?? 0, partial: m?.partial ?? false, terms: m?.terms ?? [], pending: true }));
   try {
     const r = await invoke('search', { reqId: id, query: buildQuery(s), options: { scope, limit: 2000, offset: 0, includeHidden: settings.showHidden } });
     if (r.reqId !== id || t.reqId !== id || !t.search()) return;
     t.rawHits = r.hits;
     batch(() => {
-      applyHits(t);
+      if (quiet) {
+        const m = t.model(), f = t.focus();
+        applyHits(t, [...t.sel].filter((i) => i < m.count).map((i) => pathAt(m, i)), f >= 0 && f < m.count ? pathAt(m, f) : null);
+      } else applyHits(t);
       t.setSearchMeta({ total: r.total, tookMs: r.tookMs, partial: r.partial, terms: r.terms, pending: false });
-      t.setNavSeq((x) => ({ n: x.n + 1, dir: 'none' }));
+      if (!quiet) t.setNavSeq((x) => ({ n: x.n + 1, dir: 'none' }));
     });
   } catch (e) {
     if (t.reqId !== id) return;
@@ -483,7 +510,24 @@ export async function runSearch(t: Tab) {
   }
 }
 
-function applyHits(t: Tab) {
+/** Bring a search back from history: name results show at once from the snapshot (then refresh
+ *  quietly in case files changed); content search runs again. */
+function restoreSearch(t: Tab, h: HistSearch, dir: 'fwd' | 'back' | 'none') {
+  t.token++;
+  watch(t, null);
+  t.pendingSel = null;
+  batch(() => { t.setSearch(h.state); t.setSearchSort(h.sort); });
+  if (h.state.content) { runSearch(t); return; }
+  t.rawHits = h.hits;
+  batch(() => {
+    applyHits(t, h.selPaths, h.focusPath);
+    t.setSearchMeta(h.meta);
+    t.setNavSeq((x) => ({ n: x.n + 1, dir }));
+  });
+  void runSearch(t, true);
+}
+
+function applyHits(t: Tab, selPaths?: string[], focusPath?: string | null) {
   let hits = t.rawHits;
   const s = t.searchSort();
   if (s) {
@@ -499,9 +543,20 @@ function applyHits(t: Tab) {
   });
   ensureTypeNames(m.names, m.flags);
   t.sel.clear();
+  let focus = -1;
+  if (selPaths?.length || focusPath) {
+    const want = new Set((selPaths ?? []).map((p) => p.toLowerCase()));
+    const fp = focusPath?.toLowerCase();
+    for (let i = 0; i < m.count; i++) {
+      const p = m.paths![i].toLowerCase();
+      if (want.has(p)) t.sel.add(i);
+      if (p === fp) focus = i;
+    }
+    if (focus < 0 && t.sel.size) focus = Math.min(...t.sel);
+  }
   t.setModel(m);
-  t.setFocus(-1);
-  t.anchor = -1;
+  t.setFocus(focus);
+  t.anchor = focus;
   t.setStatus('ready');
   t.setSelV((v) => v + 1);
 }

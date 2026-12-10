@@ -8,7 +8,7 @@ import { startLiveDrives } from './state/system';
 import { settings } from './state/settings';
 import { activeTab, currentDir, refresh, tabs } from './state/tabs';
 import { prewarmShellMenu } from './components/shellMenu';
-import { paletteOpen, picker, quickLook, settingsOpen } from './state/ui';
+import { paletteOpen, picker, quickLook, quickLookClosing, settingsOpen } from './state/ui';
 import { CommandBar } from './components/CommandBar';
 import { ContextMenu } from './components/ContextMenu';
 import { Panes, TabLiftGhost } from './components/Panes';
@@ -78,7 +78,7 @@ export default function App() {
           <StatusBar />
         </main>
       </div>
-      <Show when={quickLook()}><QuickLook /></Show>
+      <Show when={quickLook() || quickLookClosing()}><QuickLook /></Show>
       <Show when={paletteOpen()}><Palette /></Show>
       <Show when={picker()}><Picker /></Show>
       <Show when={settingsOpen()}><SettingsDialog /></Show>

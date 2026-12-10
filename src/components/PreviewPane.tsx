@@ -1,12 +1,12 @@
 import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import { lookKeys } from './viewers/keys';
 import { openIndex } from '../commands/actions';
-import { fmtSize, isDir } from '../lib/fs';
+import { fmtSize, isDir, previewKind } from '../lib/fs';
 import { Icon } from '../lib/icons';
 import { animate, popIn } from '../lib/motion';
 import { setSettings, settings } from '../state/settings';
 import { activeTab, pathAt, previewIndex, selCount, selectedIndices, selectOnly, Tab } from '../state/tabs';
-import { quickLook, setQuickLook, viewApi } from '../state/ui';
+import { quickLook, quickLookClosing, setQuickLook, setQuickLookClosing, viewApi } from '../state/ui';
 import { EmptyState } from './EmptyState';
 import { Preview, PreviewTarget } from './Preview';
 import { ToolButtons } from './tools/ToolButtons';
@@ -66,13 +66,28 @@ function selectionSize() {
   return b ? `${fmtSize(b)} in files` : 'Folders only';
 }
 
+const isPlayable = (it: PreviewTarget) => { const k = previewKind(it.name, it.flags); return k === 'video' || k === 'audio'; };
+
 export function QuickLook() {
-  let panel!: HTMLDivElement;
+  let panel!: HTMLDivElement, scrim!: HTMLDivElement;
   const item = useFocusedItem(40);
   onMount(() => popIn(panel));
+  // Closing fades out; opening again mid-fade just picks up where it is.
+  createEffect(on(quickLookClosing, (closing) => {
+    if (!closing) { scrim.getAnimations().forEach((a) => a.cancel()); return; }
+    const a = animate(scrim, [{ opacity: 1 }, { opacity: 0 }], 'pane', true);
+    animate(panel, [{ transform: 'scale(1)' }, { transform: 'scale(0.985)' }], 'pane', true);
+    if (!a) { setQuickLookClosing(false); return; }
+    a.onfinish = () => { if (!quickLook()) setQuickLookClosing(false); };
+  }, { defer: true }));
+  const max = () => settings.quickLookMax;
+  const toggleMax = () => setSettings('quickLookMax', !max());
   const onKey = (e: KeyboardEvent) => {
+    if (!quickLook()) return;
     for (const h of lookKeys) if (h(e)) { e.preventDefault(); e.stopPropagation(); return; }
+    const inInput = (e.target as HTMLElement | null)?.closest?.('input, textarea, [contenteditable="true"]');
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setQuickLook(false); }
+    else if ((e.key === 'f' || e.key === 'F') && !inInput && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); e.stopPropagation(); toggleMax(); }
     else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey) {
       e.preventDefault(); e.stopPropagation();
       const t = activeTab();
@@ -91,16 +106,19 @@ export function QuickLook() {
   onCleanup(() => window.removeEventListener('keydown', onKey, true));
   createEffect(() => { if (quickLook() && !focusedItem(activeTab())) setQuickLook(false); });
   return (
-    <div class="ql-scrim" onPointerDown={(e) => { if (e.target === e.currentTarget) setQuickLook(false); }}>
+    <div class="ql-scrim" ref={scrim} classList={{ closing: quickLookClosing(), max: max() }} onPointerDown={(e) => { if (e.target === e.currentTarget) setQuickLook(false); }}>
       <div class="ql" ref={panel} role="dialog" aria-label="Quick Look">
         <Show when={item()} keyed>
           {(it) => (
             <>
               <div class="ql-head">
                 <span class="ql-name">{it.name}</span>
-                <span class="ql-hint">←/→ to browse · Enter to open · Space to close</span>
+                <span class="ql-hint">←/→ to browse · Enter to open · {isPlayable(it) ? 'Space to play/pause · Esc to close' : 'Esc to close'}</span>
                 <ToolButtons path={it.path} name={it.name} flags={it.flags} compact onOpen={() => setQuickLook(false)} />
-                <button class="btn btn-icon btn-sm" aria-label="Close" onClick={() => setQuickLook(false)}><Icon name="close" size={14} /></button>
+                <button class="btn btn-icon btn-sm" aria-label={max() ? 'Restore size' : 'Maximize'} data-tip={max() ? 'Restore size (F)' : 'Maximize (F)'} onClick={toggleMax}>
+                  <Icon name={max() ? 'minimize' : 'maximize'} size={14} />
+                </button>
+                <button class="btn btn-icon btn-sm" aria-label="Close" data-tip="Close (Esc)" onClick={() => setQuickLook(false)}><Icon name="close" size={14} /></button>
               </div>
               <Preview item={it} mode="look" />
             </>

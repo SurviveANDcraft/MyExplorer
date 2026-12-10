@@ -5,7 +5,7 @@ import { setSettings, settings } from '../../state/settings';
 import type { MenuItem } from '../../state/ui';
 import { trackSurface } from './surface';
 import { isEditableVideo, openVideoEditor } from '../tools/video';
-import { fmtTime, Glyph, keyItems, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, usePeaks, VOL, volume, waveItem } from './media';
+import { fmtTime, Glyph, keyItems, maximizeItem, MoreButton, MUTE, muted, PAUSE, PLAY, REPLAY, setMuted, setVolume, useLookSpace, usePeaks, VOL, volume, waveItem } from './media';
 import { KeyStrip } from './KeyStrip';
 import { useMusicKey } from './music';
 import { Waveform } from './Waveform';
@@ -85,6 +85,7 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
   };
   onMount(() => window.addEventListener('keydown', onKey, true));
   onCleanup(() => window.removeEventListener('keydown', onKey, true));
+  useLookSpace(p.mode, () => { if (failed() || !player()) return false; ctl('toggle'); return true; });
 
   const toggleMute = () => { const m = !muted(); setMuted(m); ctl('mute', m ? 1 : 0); };
   const setVol = (v: number) => {
@@ -138,6 +139,8 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
   const menuItems = (): MenuItem[] => [
     ...(hasAudio() && peaks() !== 'none' ? [waveItem()] : []),
     ...(hasAudio() ? keyItems(() => setFocusKey((n) => n + 1)) : []),
+    ...(hasAudio() ? [{ sep: true } satisfies MenuItem] : []),
+    maximizeItem(p.mode),
     ...(isEditableVideo(p.path) ? [{ sep: true }, { label: 'Edit video…', icon: 'video', run: () => openVideoEditor(p.path) } satisfies MenuItem] : []),
   ];
 
@@ -181,7 +184,7 @@ export function VideoView(p: { path: string; mode: 'pane' | 'look'; onFail: () =
             style={{ '--v': `${muted() ? 0 : volume()}%` }} onInput={(e) => setVol(Number(e.currentTarget.value))} />
         </div>
         <Show when={p.mode === 'look' && meta()}><span class="vid-meta">{meta()}</span></Show>
-        <Show when={menuItems().length}><MoreButton items={menuItems} /></Show>
+        <MoreButton items={menuItems} />
       </div>
     </div>
   );
